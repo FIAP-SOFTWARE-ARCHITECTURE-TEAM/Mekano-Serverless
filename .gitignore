@@ -1,0 +1,14 @@
+target/
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+.env
+.keys/
+*.pem
