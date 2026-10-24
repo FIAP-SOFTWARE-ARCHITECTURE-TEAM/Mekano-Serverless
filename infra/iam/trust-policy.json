@@ -1,0 +1,32 @@
+powershell.exe -NoProfile -Command '
+$policy = @{
+  Version = "2012-10-17"
+  Statement = @(
+    @{
+      Effect = "Allow"
+      Principal = @{
+        Federated = "arn:aws:iam::070165420894:oidc-provider/token.actions.githubusercontent.com"
+      }
+      Action = "sts:AssumeRoleWithWebIdentity"
+      Condition = @{
+        StringEquals = @{
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        }
+        StringLike = @{
+          "token.actions.githubusercontent.com:sub" = "repo:FIAP-SOFTWARE-ARCHITECTURE-TEAM*/Mekano-Serverless*:environment:dev"
+        }
+      }
+    }
+  )
+}
+
+$json = $policy | ConvertTo-Json -Depth 10 -Compress
+
+Write-Host "Policy:"
+Write-Host $json
+
+& aws iam create-role `
+  --role-name mekano-lambda-auth-github-actions `
+  --description "GitHub Actions OIDC role for Mekano Serverless" `
+  --assume-role-policy-document $json
+'
