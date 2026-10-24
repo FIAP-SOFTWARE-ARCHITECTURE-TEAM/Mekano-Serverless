@@ -41,5 +41,6 @@ data "aws_db_instance" "mekano" {
 }
 
 locals {
-  rds_security_group_id = tolist(data.aws_db_instance.mekano.vpc_security_group_ids)[0]
+  rds_security_group_id = tolist(data.aws_db_instance.mekano.vpc_security_groups
+  )[0]
 }
