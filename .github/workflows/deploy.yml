@@ -2,7 +2,7 @@ name: CI/CD - Mekano Serverless
 
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, feature/mekano-serveless]
   push:
     branches: [main]
   workflow_dispatch:
