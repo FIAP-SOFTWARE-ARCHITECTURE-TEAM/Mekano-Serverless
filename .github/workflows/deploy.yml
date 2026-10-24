@@ -2,9 +2,14 @@ name: CI/CD - Mekano Serverless
 
 on:
   pull_request:
-    branches: [main, develop]
+    branches:
+      - main
+      - develop
+
   push:
-    branches: [main]
+    branches:
+      - main
+
   workflow_dispatch:
 
 permissions:
@@ -18,7 +23,9 @@ concurrency:
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
   ENVIRONMENT: ${{ vars.ENVIRONMENT }}
+
   TF_IN_AUTOMATION: "true"
+
   TF_VAR_aws_region: ${{ vars.AWS_REGION }}
   TF_VAR_project_name: "mekano"
   TF_VAR_lambda_prefix: "lambda-auth"
@@ -31,6 +38,7 @@ jobs:
   build-test:
     name: Build + Tests
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -61,8 +69,10 @@ jobs:
   terraform-plan:
     name: Terraform Plan
     if: github.event_name == 'pull_request'
-    needs: [build-test]
+    needs:
+      - build-test
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -87,10 +97,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           echo "Validating shared infrastructure for environment: $ENVIRONMENT"
 
-          aws ec2 describe-vpcs             --region "$AWS_REGION"             --filters               "Name=tag:Project,Values=mekano"               "Name=tag:Environment,Values=$ENVIRONMENT"               "Name=state,Values=available"             --query 'Vpcs[0].VpcId'             --output text | grep -v '^None$'
+          aws ec2 describe-vpcs \
+            --region "$AWS_REGION" \
+            --filters \
+              "Name=tag:Project,Values=mekano" \
+              "Name=tag:Environment,Values=$ENVIRONMENT" \
+              "Name=state,Values=available" \
+            --query 'Vpcs[0].VpcId' \
+            --output text \
+            | grep -v '^None$'
 
-          aws rds describe-db-instances             --region "$AWS_REGION"             --db-instance-identifier "mekano-$ENVIRONMENT"             --query 'DBInstances[0].DBInstanceStatus'             --output text | grep -q '^available$'
+          aws rds describe-db-instances \
+            --region "$AWS_REGION" \
+            --db-instance-identifier "mekano-$ENVIRONMENT" \
+            --query 'DBInstances[0].DBInstanceStatus' \
+            --output text \
+            | grep -q '^available$'
 
-          aws secretsmanager describe-secret             --region "$AWS_REGION"             --secret-id "mekano/$ENVIRONMENT/database" >/dev/null
+          aws secretsmanager describe-secret \
+            --region "$AWS_REGION" \
+            --secret-id "mekano/$ENVIRONMENT/database" \
+            >/dev/null
