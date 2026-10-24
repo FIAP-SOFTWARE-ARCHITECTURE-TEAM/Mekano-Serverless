@@ -8,33 +8,20 @@ variable "project_name" {
   default = "mekano"
 }
 
-variable "lambda_prefix" {
-  type        = string
-  default     = "lambda-auth"
-  description = "Prefixo exclusivo dos recursos da Lambda para evitar conflito com o Mekano-API."
-}
-
 variable "environment" {
-  type    = string
-  default = "dev"
+  type        = string
+  default     = "dev"
+  description = "Ambiente do deploy. Valores permitidos: dev ou prod."
+
+  validation {
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "environment deve ser dev ou prod."
+  }
 }
 
 variable "lambda_zip_path" {
   type    = string
   default = "../../target/function.zip"
-}
-
-# O ARN pode apontar para um secret persistente.
-# O host do banco NÃO precisa estar atualizado no secret, pois
-# DB_HOST_OVERRIDE recebe dinamicamente o endpoint do RDS atual.
-variable "db_secret_arn" {
-  type        = string
-  description = "ARN do secret com credenciais do PostgreSQL Mekano."
-}
-
-variable "jwt_private_key_secret_arn" {
-  type        = string
-  description = "ARN do secret que contém a chave privada Ed25519 usada para assinar o JWT."
 }
 
 variable "jwt_issuer" {

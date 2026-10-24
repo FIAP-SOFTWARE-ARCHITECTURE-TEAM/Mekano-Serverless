@@ -1,3 +1,8 @@
+output "environment" {
+  description = "Ambiente provisionado."
+  value       = var.environment
+}
+
 output "auth_lambda_name" {
   description = "Nome da Lambda de autenticacao."
   value       = aws_lambda_function.auth.function_name
@@ -19,21 +24,21 @@ output "auth_token_url" {
 }
 
 output "mekano_vpc_id" {
-  description = "VPC atual descoberta a partir da infraestrutura do Mekano-API."
+  description = "VPC descoberta a partir da infraestrutura do Mekano-API."
   value       = data.aws_vpc.mekano.id
 }
 
 output "mekano_private_subnet_ids" {
-  description = "Subnets privadas atuais descobertas a partir do Mekano-API."
+  description = "Subnets privadas descobertas a partir do Mekano-API."
   value       = data.aws_subnets.private.ids
 }
 
 output "mekano_rds_address" {
-  description = "Endpoint atual do RDS criado pelo Mekano-API."
+  description = "Endpoint do RDS criado pelo Mekano-API."
   value       = data.aws_db_instance.mekano.address
 }
 
 output "mekano_rds_security_group_id" {
-  description = "Security Group atual associado ao RDS Mekano."
+  description = "Security Group ativo associado ao RDS Mekano."
   value       = local.rds_security_group_id
 }

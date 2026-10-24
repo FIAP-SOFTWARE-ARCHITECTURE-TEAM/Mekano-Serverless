@@ -1,10 +1,14 @@
 locals {
-  resource_name = "${var.project_name}-${var.lambda_prefix}-${var.environment}"
+  # Não usamos mais lambda_prefix.
+  #
+  # dev  -> mekano-auth-dev
+  # prod -> mekano-auth-prod
+  resource_name = "${var.project_name}-auth-${var.environment}"
 
   common_tags = {
     Project     = var.project_name
     Environment = var.environment
-    Component   = var.lambda_prefix
+    Component   = "auth"
     ManagedBy   = "terraform"
     Repository  = "Mekano-Serverless"
   }
@@ -59,8 +63,8 @@ resource "aws_iam_role_policy" "secrets" {
         "secretsmanager:GetSecretValue"
       ]
       Resource = [
-        var.db_secret_arn,
-        var.jwt_private_key_secret_arn
+        data.aws_secretsmanager_secret.database.arn,
+        data.aws_secretsmanager_secret.jwt_private_key.arn
       ]
     }]
   })
@@ -87,13 +91,10 @@ resource "aws_security_group" "auth_lambda" {
   })
 }
 
-# Permite que a Lambda acesse o PostgreSQL criado pelo Mekano-API.
+# Permite Lambda -> PostgreSQL do Mekano-API na porta 5432.
 #
-# IMPORTANTE:
-# O SG do RDS no Mekano-API não deve continuar gerenciando regras
-# de ingress inline no mesmo aws_security_group se regras externas
-# forem utilizadas por outro state. Prefira
-# aws_vpc_security_group_ingress_rule no Mekano-API também.
+# O Mekano-API deve evitar ingress inline no mesmo SG do RDS
+# quando regras externas forem gerenciadas por outro state.
 resource "aws_vpc_security_group_ingress_rule" "postgres_from_lambda" {
   security_group_id            = local.rds_security_group_id
   referenced_security_group_id = aws_security_group.auth_lambda.id
@@ -118,7 +119,6 @@ resource "aws_lambda_function" "auth" {
 
   runtime = "java17"
 
-  # Handler do runtime JVM do quarkus-amazon-lambda.
   handler = "io.quarkus.amazon.lambda.runtime.QuarkusStreamHandler::handleRequest"
 
   memory_size = 512
@@ -131,11 +131,11 @@ resource "aws_lambda_function" "auth" {
 
   environment {
     variables = {
-      DB_SECRET_ARN              = var.db_secret_arn
-      JWT_PRIVATE_KEY_SECRET_ARN = var.jwt_private_key_secret_arn
+      DB_SECRET_ARN = data.aws_secretsmanager_secret.database.arn
 
-      # O endpoint é obtido dinamicamente do RDS atual criado pelo Mekano-API.
-      # Assim uma recriação do RDS não exige atualizar Variable no GitHub.
+      JWT_PRIVATE_KEY_SECRET_ARN = data.aws_secretsmanager_secret.jwt_private_key.arn
+
+      # Endpoint atual do RDS do mesmo ambiente.
       DB_HOST_OVERRIDE = data.aws_db_instance.mekano.address
 
       JWT_ISSUER      = var.jwt_issuer
@@ -161,7 +161,7 @@ resource "aws_lambda_function" "auth" {
 # ============================================================
 
 resource "aws_apigatewayv2_api" "auth" {
-  name          = "${local.resource_name}-http-api"
+  name          = "${local.resource_name}-api"
   protocol_type = "HTTP"
 
   cors_configuration {
@@ -205,7 +205,7 @@ resource "aws_apigatewayv2_stage" "default" {
 }
 
 resource "aws_lambda_permission" "api_gateway" {
-  statement_id  = "AllowMekanoLambdaAuthApiGateway"
+  statement_id  = "AllowMekanoAuthApiGateway"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.auth.function_name
   principal     = "apigateway.amazonaws.com"
