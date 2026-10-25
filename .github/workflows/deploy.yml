@@ -1,0 +1,321 @@
+name: CI/CD - Mekano Serverless
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+
+  push:
+    branches:
+      - develop
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: mekano-auth-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  TF_IN_AUTOMATION: "true"
+
+  TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+  TF_VAR_project_name: "mekano"
+  TF_VAR_jwt_issuer: "mekano-auth"
+  TF_VAR_jwt_audience: "mekano-api"
+  TF_VAR_cors_allowed_origins: ${{ vars.CORS_ALLOWED_ORIGINS }}
+
+jobs:
+  # ==========================================================
+  # Build e testes para PR, develop e main
+  # ==========================================================
+  build-test:
+    name: Build + Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Maven verify
+        run: mvn -B -ntp -U clean verify
+
+      - name: Validate Lambda package
+        run: |
+          test -f target/function.zip
+          ls -lh target/function.zip
+
+      - name: Upload Lambda package
+        uses: actions/upload-artifact@v7
+        with:
+          name: mekano-auth-function
+          path: target/function.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # ==========================================================
+  # PR: valida apenas código/Terraform.
+  # Não depende de VPC, RDS, Secrets ou OIDC AWS.
+  # ==========================================================
+  terraform-validate:
+    name: Terraform Validate
+    if: github.event_name == 'pull_request'
+    needs:
+      - build-test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download Lambda package
+        uses: actions/download-artifact@v8
+        with:
+          name: mekano-auth-function
+          path: target
+
+      - name: Validate downloaded package
+        run: |
+          test -f target/function.zip
+          ls -lh target/function.zip
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.16.2"
+          terraform_wrapper: false
+
+      - name: Terraform init without backend
+        working-directory: infra/terraform
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform format
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+
+      - name: Terraform validate
+        working-directory: infra/terraform
+        run: terraform validate
+
+  # ==========================================================
+  # develop -> DEV
+  # main    -> PROD
+  #
+  # workflow_dispatch deve ser executado em develop ou main.
+  # ==========================================================
+  deploy:
+    name: Deploy ${{ github.ref == 'refs/heads/main' && 'PROD' || 'DEV' }}
+
+    if: >
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')) ||
+      (github.event_name == 'workflow_dispatch' &&
+       (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'))
+
+    needs:
+      - build-test
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+
+    env:
+      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show deployment target
+        run: |
+          echo "Branch: $GITHUB_REF"
+          echo "Environment: $ENVIRONMENT"
+          echo "Region: $AWS_REGION"
+
+      - name: Download Lambda package
+        uses: actions/download-artifact@v8
+        with:
+          name: mekano-auth-function
+          path: target
+
+      - name: Validate downloaded package
+        run: |
+          test -f target/function.zip
+          sha256sum target/function.zip
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: mekano-auth-${{ env.ENVIRONMENT }}-${{ github.run_id }}
+
+      - name: Confirm AWS identity
+        run: aws sts get-caller-identity
+
+      # A infraestrutura principal precisa existir antes do Serverless.
+      - name: Validate Mekano-API shared infrastructure
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Validating Mekano-API shared infrastructure..."
+          echo "Environment: $ENVIRONMENT"
+          echo "Region: $AWS_REGION"
+
+          VPC_ID="$(
+            aws ec2 describe-vpcs \
+              --region "$AWS_REGION" \
+              --filters \
+                "Name=tag:Project,Values=mekano" \
+                "Name=tag:Environment,Values=$ENVIRONMENT" \
+                "Name=state,Values=available" \
+              --query 'Vpcs[0].VpcId' \
+              --output text
+          )"
+
+          if [ -z "$VPC_ID" ] || [ "$VPC_ID" = "None" ]; then
+            echo "Mekano-API VPC not found for $ENVIRONMENT."
+            echo "Provision Mekano-API $ENVIRONMENT before Mekano-Serverless."
+            exit 1
+          fi
+
+          echo "VPC found: $VPC_ID"
+
+          DB_STATUS="$(
+            aws rds describe-db-instances \
+              --region "$AWS_REGION" \
+              --db-instance-identifier "mekano-$ENVIRONMENT" \
+              --query 'DBInstances[0].DBInstanceStatus' \
+              --output text
+          )"
+
+          if [ "$DB_STATUS" != "available" ]; then
+            echo "RDS mekano-$ENVIRONMENT is not available."
+            echo "Current status: $DB_STATUS"
+            exit 1
+          fi
+
+          echo "RDS mekano-$ENVIRONMENT is available."
+
+          for SECRET_NAME in \
+            "mekano/$ENVIRONMENT/database" \
+            "mekano/lambda-auth/$ENVIRONMENT/jwt-private-key"
+          do
+            if ! aws secretsmanager describe-secret \
+              --region "$AWS_REGION" \
+              --secret-id "$SECRET_NAME" \
+              >/dev/null 2>&1
+            then
+              echo "Required secret not found: $SECRET_NAME"
+              exit 1
+            fi
+
+            echo "Secret found: $SECRET_NAME"
+          done
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.16.2"
+          terraform_wrapper: false
+
+      # Mantemos o prefixo histórico do state para evitar migração acidental.
+      # DEV : serverless/lambda-auth/dev/terraform.tfstate
+      # PROD: serverless/lambda-auth/prod/terraform.tfstate
+      - name: Terraform init
+        working-directory: infra/terraform
+        shell: bash
+        run: |
+          STATE_KEY="serverless/lambda-auth/${ENVIRONMENT}/terraform.tfstate"
+
+          echo "Terraform state: s3://${{ vars.TF_STATE_BUCKET }}/$STATE_KEY"
+
+          terraform init \
+            -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=$STATE_KEY" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="encrypt=true"
+
+      - name: Terraform format
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+
+      - name: Terraform validate
+        working-directory: infra/terraform
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: infra/terraform
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Terraform apply
+        working-directory: infra/terraform
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Capture API URL
+        id: api
+        working-directory: infra/terraform
+        shell: bash
+        run: |
+          URL="$(terraform output -raw auth_token_url)"
+
+          if [ -z "$URL" ]; then
+            echo "Terraform output auth_token_url is empty."
+            exit 1
+          fi
+
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Auth endpoint: $URL"
+
+      - name: Smoke test API Gateway + Lambda
+        shell: bash
+        env:
+          AUTH_URL: ${{ steps.api.outputs.url }}
+        run: |
+          set -euo pipefail
+
+          STATUS="$(
+            curl \
+              --silent \
+              --show-error \
+              --output response.json \
+              --write-out "%{http_code}" \
+              --request POST "$AUTH_URL" \
+              --header "Content-Type: application/json" \
+              --data '{"cpf":"11111111111"}'
+          )"
+
+          cat response.json
+          echo
+
+          if [ "$STATUS" != "400" ]; then
+            echo "Smoke test failed."
+            echo "Expected HTTP 400, got $STATUS"
+            exit 1
+          fi
+
+          if ! grep -q '"CPF_INVALID"' response.json; then
+            echo "Smoke test failed."
+            echo "Expected response code CPF_INVALID."
+            exit 1
+          fi
+
+          echo "Smoke test completed successfully for $ENVIRONMENT."
