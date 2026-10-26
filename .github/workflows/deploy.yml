@@ -1,3 +1,4 @@
+
 name: CI/CD - Mekano Serverless
 
 on:
@@ -114,6 +115,9 @@ jobs:
   # develop -> DEV
   # main    -> PROD
   #
+  # Não utiliza GitHub Environment.
+  # O ambiente AWS/Terraform é definido pela branch.
+  #
   # workflow_dispatch deve ser executado em develop ou main.
   # ==========================================================
   deploy:
@@ -130,9 +134,6 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    environment:
-      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-
     env:
       ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
       TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
@@ -142,6 +143,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Show deployment target
+        shell: bash
         run: |
           echo "Branch: $GITHUB_REF"
           echo "Environment: $ENVIRONMENT"
@@ -154,9 +156,61 @@ jobs:
           path: target
 
       - name: Validate downloaded package
+        shell: bash
         run: |
           test -f target/function.zip
           sha256sum target/function.zip
+
+      # ======================================================
+      # Temporário:
+      # mostra somente os claims OIDC necessários para validar
+      # a trust policy da IAM Role.
+      #
+      # Não imprime o token completo.
+      # Remover após validar develop e main.
+      # ======================================================
+      - name: Show GitHub OIDC claims
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import base64
+          import urllib.request
+
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          sep = "&" if "?" in url else "?"
+
+          request = urllib.request.Request(
+              url + sep + "audience=sts.amazonaws.com",
+              headers={
+                  "Authorization":
+                      "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+              }
+          )
+
+          token = json.load(
+              urllib.request.urlopen(request)
+          )["value"]
+
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+
+          claims = json.loads(
+              base64.urlsafe_b64decode(payload)
+          )
+
+          for key in [
+              "sub",
+              "aud",
+              "repository",
+              "repository_id",
+              "repository_owner",
+              "repository_owner_id",
+              "ref"
+          ]:
+              print(f"{key}={claims.get(key)}")
+          PY
 
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v6
@@ -168,7 +222,10 @@ jobs:
       - name: Confirm AWS identity
         run: aws sts get-caller-identity
 
-      # A infraestrutura principal precisa existir antes do Serverless.
+      # ======================================================
+      # A infraestrutura principal precisa existir antes
+      # do Mekano-Serverless.
+      # ======================================================
       - name: Validate Mekano-API shared infrastructure
         shell: bash
         run: |
@@ -235,9 +292,15 @@ jobs:
           terraform_version: "1.16.2"
           terraform_wrapper: false
 
-      # Mantemos o prefixo histórico do state para evitar migração acidental.
-      # DEV : serverless/lambda-auth/dev/terraform.tfstate
-      # PROD: serverless/lambda-auth/prod/terraform.tfstate
+      # ======================================================
+      # States separados:
+      #
+      # DEV:
+      # serverless/lambda-auth/dev/terraform.tfstate
+      #
+      # PROD:
+      # serverless/lambda-auth/prod/terraform.tfstate
+      # ======================================================
       - name: Terraform init
         working-directory: infra/terraform
         shell: bash
