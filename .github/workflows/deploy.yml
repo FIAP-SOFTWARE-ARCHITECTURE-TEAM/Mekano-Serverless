@@ -32,9 +32,6 @@ env:
   TF_VAR_cors_allowed_origins: ${{ vars.CORS_ALLOWED_ORIGINS }}
 
 jobs:
-  # ==========================================================
-  # Build e testes para PR, develop e main
-  # ==========================================================
   build-test:
     name: Build + Tests
     runs-on: ubuntu-latest
@@ -66,10 +63,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # ==========================================================
-  # PR: valida apenas código/Terraform.
-  # Não depende de VPC, RDS, Secrets ou OIDC AWS.
-  # ==========================================================
   terraform-validate:
     name: Terraform Validate
     if: github.event_name == 'pull_request'
@@ -110,12 +103,6 @@ jobs:
         working-directory: infra/terraform
         run: terraform validate
 
-  # ==========================================================
-  # develop -> DEV
-  # main    -> PROD
-  #
-  # workflow_dispatch deve ser executado em develop ou main.
-  # ==========================================================
   deploy:
     name: Deploy ${{ github.ref == 'refs/heads/main' && 'PROD' || 'DEV' }}
 
@@ -130,9 +117,6 @@ jobs:
 
     runs-on: ubuntu-latest
 
-    environment:
-      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-
     env:
       ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
       TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
@@ -142,6 +126,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Show deployment target
+        shell: bash
         run: |
           echo "Branch: $GITHUB_REF"
           echo "Environment: $ENVIRONMENT"
@@ -158,6 +143,46 @@ jobs:
           test -f target/function.zip
           sha256sum target/function.zip
 
+      # Temporário: remover depois que a trust policy OIDC estiver validada.
+      - name: Show GitHub OIDC claims
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import base64
+          import urllib.request
+
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          sep = "&" if "?" in url else "?"
+
+          request = urllib.request.Request(
+              url + sep + "audience=sts.amazonaws.com",
+              headers={
+                  "Authorization":
+                      "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+              }
+          )
+
+          token = json.load(urllib.request.urlopen(request))["value"]
+
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+
+          for key in [
+              "sub",
+              "aud",
+              "repository",
+              "repository_id",
+              "repository_owner",
+              "repository_owner_id",
+              "ref"
+          ]:
+              print(f"{key}={claims.get(key)}")
+          PY
+
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -168,7 +193,6 @@ jobs:
       - name: Confirm AWS identity
         run: aws sts get-caller-identity
 
-      # A infraestrutura principal precisa existir antes do Serverless.
       - name: Validate Mekano-API shared infrastructure
         shell: bash
         run: |
@@ -179,14 +203,7 @@ jobs:
           echo "Region: $AWS_REGION"
 
           VPC_ID="$(
-            aws ec2 describe-vpcs \
-              --region "$AWS_REGION" \
-              --filters \
-                "Name=tag:Project,Values=mekano" \
-                "Name=tag:Environment,Values=$ENVIRONMENT" \
-                "Name=state,Values=available" \
-              --query 'Vpcs[0].VpcId' \
-              --output text
+            aws ec2 describe-vpcs               --region "$AWS_REGION"               --filters                 "Name=tag:Project,Values=mekano"                 "Name=tag:Environment,Values=$ENVIRONMENT"                 "Name=state,Values=available"               --query 'Vpcs[0].VpcId'               --output text
           )"
 
           if [ -z "$VPC_ID" ] || [ "$VPC_ID" = "None" ]; then
@@ -198,11 +215,7 @@ jobs:
           echo "VPC found: $VPC_ID"
 
           DB_STATUS="$(
-            aws rds describe-db-instances \
-              --region "$AWS_REGION" \
-              --db-instance-identifier "mekano-$ENVIRONMENT" \
-              --query 'DBInstances[0].DBInstanceStatus' \
-              --output text
+            aws rds describe-db-instances               --region "$AWS_REGION"               --db-instance-identifier "mekano-$ENVIRONMENT"               --query 'DBInstances[0].DBInstanceStatus'               --output text
           )"
 
           if [ "$DB_STATUS" != "available" ]; then
@@ -213,14 +226,9 @@ jobs:
 
           echo "RDS mekano-$ENVIRONMENT is available."
 
-          for SECRET_NAME in \
-            "mekano/$ENVIRONMENT/database" \
-            "mekano/lambda-auth/$ENVIRONMENT/jwt-private-key"
+          for SECRET_NAME in             "mekano/$ENVIRONMENT/database"             "mekano/lambda-auth/$ENVIRONMENT/jwt-private-key"
           do
-            if ! aws secretsmanager describe-secret \
-              --region "$AWS_REGION" \
-              --secret-id "$SECRET_NAME" \
-              >/dev/null 2>&1
+            if ! aws secretsmanager describe-secret               --region "$AWS_REGION"               --secret-id "$SECRET_NAME"               >/dev/null 2>&1
             then
               echo "Required secret not found: $SECRET_NAME"
               exit 1
@@ -235,9 +243,6 @@ jobs:
           terraform_version: "1.16.2"
           terraform_wrapper: false
 
-      # Mantemos o prefixo histórico do state para evitar migração acidental.
-      # DEV : serverless/lambda-auth/dev/terraform.tfstate
-      # PROD: serverless/lambda-auth/prod/terraform.tfstate
       - name: Terraform init
         working-directory: infra/terraform
         shell: bash
@@ -246,13 +251,7 @@ jobs:
 
           echo "Terraform state: s3://${{ vars.TF_STATE_BUCKET }}/$STATE_KEY"
 
-          terraform init \
-            -input=false \
-            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
-            -backend-config="key=$STATE_KEY" \
-            -backend-config="region=${{ vars.AWS_REGION }}" \
-            -backend-config="use_lockfile=true" \
-            -backend-config="encrypt=true"
+          terraform init             -input=false             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"             -backend-config="key=$STATE_KEY"             -backend-config="region=${{ vars.AWS_REGION }}"             -backend-config="use_lockfile=true"             -backend-config="encrypt=true"
 
       - name: Terraform format
         working-directory: infra/terraform
@@ -293,14 +292,7 @@ jobs:
           set -euo pipefail
 
           STATUS="$(
-            curl \
-              --silent \
-              --show-error \
-              --output response.json \
-              --write-out "%{http_code}" \
-              --request POST "$AUTH_URL" \
-              --header "Content-Type: application/json" \
-              --data '{"cpf":"11111111111"}'
+            curl               --silent               --show-error               --output response.json               --write-out "%{http_code}"               --request POST "$AUTH_URL"               --header "Content-Type: application/json"               --data '{"cpf":"11111111111"}'
           )"
 
           cat response.json
