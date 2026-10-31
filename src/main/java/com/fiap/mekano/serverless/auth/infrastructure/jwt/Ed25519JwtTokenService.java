@@ -1,9 +1,9 @@
+
 package com.fiap.mekano.serverless.auth.infrastructure.jwt;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fiap.mekano.serverless.auth.domain.Customer;
-import com.fiap.mekano.serverless.auth.domain.port.SecretProvider;
 import com.fiap.mekano.serverless.auth.domain.port.TokenService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,9 +23,8 @@ import java.util.UUID;
 @ApplicationScoped
 public class Ed25519JwtTokenService implements TokenService {
 
-    private final SecretProvider secretProvider;
     private final ObjectMapper objectMapper;
-    private final String privateKeySecretArn;
+    private final String privateKeyBase64;
     private final String issuer;
     private final String audience;
     private final long ttlSeconds;
@@ -35,10 +34,9 @@ public class Ed25519JwtTokenService implements TokenService {
 
     @Inject
     public Ed25519JwtTokenService(
-            SecretProvider secretProvider,
             ObjectMapper objectMapper,
-            @ConfigProperty(name = "mekano.auth.jwt-private-key-secret-arn")
-            String privateKeySecretArn,
+            @ConfigProperty(name = "mekano.auth.jwt-private-key-base64")
+            String privateKeyBase64,
             @ConfigProperty(name = "mekano.auth.jwt.issuer")
             String issuer,
             @ConfigProperty(name = "mekano.auth.jwt.audience")
@@ -48,9 +46,8 @@ public class Ed25519JwtTokenService implements TokenService {
             @ConfigProperty(name = "mekano.auth.jwt.key-id")
             String keyId
     ) {
-        this.secretProvider = secretProvider;
         this.objectMapper = objectMapper;
-        this.privateKeySecretArn = privateKeySecretArn;
+        this.privateKeyBase64 = privateKeyBase64;
         this.issuer = issuer;
         this.audience = audience;
         this.ttlSeconds = ttlSeconds;
@@ -121,22 +118,29 @@ public class Ed25519JwtTokenService implements TokenService {
 
         synchronized (this) {
             if (cachedPrivateKey == null) {
-                cachedPrivateKey = loadPrivateKey(
-                        secretProvider.getSecret(privateKeySecretArn)
-                );
+                cachedPrivateKey = loadPrivateKey(privateKeyBase64);
             }
             return cachedPrivateKey;
         }
     }
 
-    private PrivateKey loadPrivateKey(String secretValue) {
+    private PrivateKey loadPrivateKey(String encodedPem) {
+        if (encodedPem == null || encodedPem.isBlank()) {
+            throw new IllegalStateException("JWT_PRIVATE_KEY_B64 não configurada");
+        }
+
         try {
-            String pem = extractPem(secretValue)
+            String pem = new String(
+                    Base64.getDecoder().decode(encodedPem),
+                    StandardCharsets.UTF_8
+            );
+
+            String normalized = pem
                     .replace("-----BEGIN PRIVATE KEY-----", "")
                     .replace("-----END PRIVATE KEY-----", "")
                     .replaceAll("\\s", "");
 
-            byte[] der = Base64.getDecoder().decode(pem);
+            byte[] der = Base64.getDecoder().decode(normalized);
 
             return KeyFactory.getInstance("Ed25519")
                     .generatePrivate(new PKCS8EncodedKeySpec(der));
@@ -147,27 +151,5 @@ public class Ed25519JwtTokenService implements TokenService {
                     exception
             );
         }
-    }
-
-    private String extractPem(String secretValue) {
-        String trimmed = secretValue == null ? "" : secretValue.trim();
-
-        if (trimmed.startsWith("{")) {
-            try {
-                Map<?, ?> json = objectMapper.readValue(trimmed, Map.class);
-                Object privateKey = json.get("private_key");
-
-                if (privateKey != null) {
-                    return privateKey.toString();
-                }
-            } catch (JsonProcessingException exception) {
-                throw new IllegalStateException(
-                        "JSON do secret JWT inválido",
-                        exception
-                );
-            }
-        }
-
-        return trimmed;
     }
 }
