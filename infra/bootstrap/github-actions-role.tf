@@ -18,10 +18,7 @@ variable "aws_region" {
   default = "us-east-1"
 }
 
-variable "aws_account_id" {
-  type    = string
-  default = "563691830014"
-}
+data "aws_caller_identity" "current" {}
 
 variable "github_org" {
   type    = string
@@ -41,7 +38,7 @@ variable "tf_state_bucket" {
 locals {
   role_name = "mekano-lambda-auth-github-actions"
 
-  github_oidc_provider_arn = "arn:aws:iam::${var.aws_account_id}:oidc-provider/token.actions.githubusercontent.com"
+  github_oidc_provider_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"
 
   github_oidc_subjects = [
     "repo:${var.github_org}/${var.github_repo}:ref:refs/heads/develop",
@@ -162,7 +159,7 @@ resource "aws_iam_role_policy" "github_actions_serverless" {
           "iam:UntagRole",
           "iam:PassRole"
         ]
-        Resource = "arn:aws:iam::${var.aws_account_id}:role/mekano-auth-*"
+        Resource = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/mekano-auth-*"
       },
       {
         Sid    = "TerraformStateBucket"
