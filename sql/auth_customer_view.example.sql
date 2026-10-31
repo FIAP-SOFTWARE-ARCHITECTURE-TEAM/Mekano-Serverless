@@ -1,6 +1,5 @@
 -- Contrato de banco consumido pela Lambda.
---
--- Ajuste somente este SELECT ao schema real do Mekano-API.
+-- A view deve ser criada por migration no Mekano-API.
 --
 -- A Function espera:
 -- customer_id  UUID
@@ -14,6 +13,11 @@ SELECT
     c.uuid                                        AS customer_id,
     regexp_replace(c.cpf, '\D', '', 'g')         AS cpf,
     c.nome                                        AS display_name,
-    c.status                                      AS status,
+    CASE
+        WHEN c.is_active = TRUE
+         AND c.deleted_at IS NULL
+        THEN 'ACTIVE'
+        ELSE 'INACTIVE'
+    END                                           AS status,
     ARRAY['cliente']::TEXT[]                      AS roles
 FROM clientes c;

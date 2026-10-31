@@ -1,8 +1,5 @@
+
 locals {
-  # Não usamos mais lambda_prefix.
-  #
-  # dev  -> mekano-auth-dev
-  # prod -> mekano-auth-prod
   resource_name = "${var.project_name}-auth-${var.environment}"
 
   common_tags = {
@@ -15,7 +12,7 @@ locals {
 }
 
 # ============================================================
-# CloudWatch
+# CloudWatch Logs da Lambda
 # ============================================================
 
 resource "aws_cloudwatch_log_group" "auth" {
@@ -51,27 +48,11 @@ resource "aws_iam_role_policy_attachment" "vpc_access" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
 }
 
-resource "aws_iam_role_policy" "secrets" {
-  name = "${local.resource_name}-secrets-policy"
-  role = aws_iam_role.auth_lambda.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = [
-        "secretsmanager:GetSecretValue"
-      ]
-      Resource = [
-        data.aws_secretsmanager_secret.database.arn,
-        data.aws_secretsmanager_secret.jwt_private_key.arn
-      ]
-    }]
-  })
-}
-
 # ============================================================
-# Security Group exclusivo da Lambda
+# Security Group da Lambda
+#
+# A regra de entrada do RDS pertence ao repositório Database.
+# O Serverless não altera Security Group criado por outro state.
 # ============================================================
 
 resource "aws_security_group" "auth_lambda" {
@@ -91,23 +72,12 @@ resource "aws_security_group" "auth_lambda" {
   })
 }
 
-# Permite Lambda -> PostgreSQL do Mekano-API na porta 5432.
-#
-# O Mekano-API deve evitar ingress inline no mesmo SG do RDS
-# quando regras externas forem gerenciadas por outro state.
-resource "aws_vpc_security_group_ingress_rule" "postgres_from_lambda" {
-  security_group_id            = local.rds_security_group_id
-  referenced_security_group_id = aws_security_group.auth_lambda.id
-
-  from_port   = 5432
-  to_port     = 5432
-  ip_protocol = "tcp"
-
-  description = "PostgreSQL access from ${local.resource_name}"
-}
-
 # ============================================================
-# Lambda Quarkus
+# Lambda
+#
+# Os secrets NÃO são gerenciados pelo Terraform.
+# O GitHub Actions injeta as variáveis de runtime após o apply.
+# Isso evita manter DB_PASSWORD/JWT_PRIVATE_KEY no código Terraform.
 # ============================================================
 
 resource "aws_lambda_function" "auth" {
@@ -118,7 +88,6 @@ resource "aws_lambda_function" "auth" {
   source_code_hash = filebase64sha256(var.lambda_zip_path)
 
   runtime = "java17"
-
   handler = "io.quarkus.amazon.lambda.runtime.QuarkusStreamHandler::handleRequest"
 
   memory_size = 512
@@ -129,86 +98,19 @@ resource "aws_lambda_function" "auth" {
     security_group_ids = [aws_security_group.auth_lambda.id]
   }
 
-  environment {
-    variables = {
-      DB_SECRET_ARN = data.aws_secretsmanager_secret.database.arn
-
-      JWT_PRIVATE_KEY_SECRET_ARN = data.aws_secretsmanager_secret.jwt_private_key.arn
-
-      # Endpoint atual do RDS do mesmo ambiente.
-      DB_HOST_OVERRIDE = data.aws_db_instance.mekano.address
-
-      JWT_ISSUER      = var.jwt_issuer
-      JWT_AUDIENCE    = var.jwt_audience
-      JWT_TTL_SECONDS = "900"
-      JWT_KEY_ID      = "mekano-ed25519-01"
-      ACTIVE_STATUSES = "ATIVO,ACTIVE"
-    }
+  # O workflow configura o environment depois do apply.
+  lifecycle {
+    ignore_changes = [environment]
   }
 
   depends_on = [
     aws_cloudwatch_log_group.auth,
-    aws_iam_role_policy_attachment.vpc_access,
-    aws_iam_role_policy.secrets,
-    aws_vpc_security_group_ingress_rule.postgres_from_lambda
+    aws_iam_role_policy_attachment.vpc_access
   ]
 
   tags = local.common_tags
 }
 
-# ============================================================
-# API Gateway HTTP API
-# ============================================================
-
-resource "aws_apigatewayv2_api" "auth" {
-  name          = "${local.resource_name}-api"
-  protocol_type = "HTTP"
-
-  cors_configuration {
-    allow_origins = var.cors_allowed_origins
-    allow_methods = ["POST", "OPTIONS"]
-    allow_headers = ["Content-Type", "Authorization"]
-    max_age       = 3600
-  }
-
-  tags = local.common_tags
-}
-
-resource "aws_apigatewayv2_integration" "auth" {
-  api_id = aws_apigatewayv2_api.auth.id
-
-  integration_type       = "AWS_PROXY"
-  integration_uri        = aws_lambda_function.auth.invoke_arn
-  integration_method     = "POST"
-  payload_format_version = "2.0"
-}
-
-resource "aws_apigatewayv2_route" "auth_token" {
-  api_id = aws_apigatewayv2_api.auth.id
-
-  route_key = "POST /auth/token"
-  target    = "integrations/${aws_apigatewayv2_integration.auth.id}"
-}
-
-resource "aws_apigatewayv2_stage" "default" {
-  api_id = aws_apigatewayv2_api.auth.id
-
-  name        = "$default"
-  auto_deploy = true
-
-  default_route_settings {
-    throttling_burst_limit = 50
-    throttling_rate_limit  = 25
-  }
-
-  tags = local.common_tags
-}
-
-resource "aws_lambda_permission" "api_gateway" {
-  statement_id  = "AllowMekanoAuthApiGateway"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.auth.function_name
-  principal     = "apigateway.amazonaws.com"
-
-  source_arn = "${aws_apigatewayv2_api.auth.execution_arn}/*/POST/auth/token"
-}
+# IMPORTANTE:
+# Não existe API Gateway neste repositório.
+# O Gateway compartilhado pertence ao Mekano-Infrastructure-K8s.

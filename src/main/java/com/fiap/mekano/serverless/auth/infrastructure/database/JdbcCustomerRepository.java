@@ -1,10 +1,8 @@
+
 package com.fiap.mekano.serverless.auth.infrastructure.database;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fiap.mekano.serverless.auth.domain.Customer;
 import com.fiap.mekano.serverless.auth.domain.port.CustomerRepository;
-import com.fiap.mekano.serverless.auth.domain.port.SecretProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -12,10 +10,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
-import java.sql.PreparedStatement;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -36,45 +33,42 @@ public class JdbcCustomerRepository implements CustomerRepository {
             LIMIT 1
             """;
 
-    private final SecretProvider secretProvider;
-    private final ObjectMapper objectMapper;
-    private final String dbSecretArn;
-    private final String hostOverride;
-
-    private volatile DatabaseSecret cachedDatabaseSecret;
+    private final String host;
+    private final int port;
+    private final String database;
+    private final String username;
+    private final String password;
 
     @Inject
     public JdbcCustomerRepository(
-            SecretProvider secretProvider,
-            ObjectMapper objectMapper,
-            @ConfigProperty(name = "mekano.auth.db-secret-arn") String dbSecretArn,
-            @ConfigProperty(name = "mekano.auth.db-host-override") String hostOverride
+            @ConfigProperty(name = "mekano.auth.db-host") String host,
+            @ConfigProperty(name = "mekano.auth.db-port") int port,
+            @ConfigProperty(name = "mekano.auth.db-name") String database,
+            @ConfigProperty(name = "mekano.auth.db-username") String username,
+            @ConfigProperty(name = "mekano.auth.db-password") String password
     ) {
-        this.secretProvider = secretProvider;
-        this.objectMapper = objectMapper;
-        this.dbSecretArn = dbSecretArn;
-        this.hostOverride = hostOverride;
+        this.host = host;
+        this.port = port;
+        this.database = database;
+        this.username = username;
+        this.password = password;
     }
 
     @Override
     public Optional<Customer> findByCpf(String cpf) {
-        DatabaseSecret database = databaseSecret();
-
-        String host = hostOverride == null || hostOverride.isBlank()
-                ? database.host()
-                : hostOverride;
+        validateConfiguration();
 
         String url = "jdbc:postgresql://%s:%d/%s".formatted(
                 host,
-                database.resolvedPort(),
-                database.resolvedDatabase()
+                port,
+                database
         );
 
         try (
                 Connection connection = DriverManager.getConnection(
                         url,
-                        database.username(),
-                        database.password()
+                        username,
+                        password
                 );
                 PreparedStatement statement = connection.prepareStatement(SQL)
         ) {
@@ -90,6 +84,24 @@ public class JdbcCustomerRepository implements CustomerRepository {
 
         } catch (SQLException exception) {
             throw new IllegalStateException("Falha ao consultar cliente", exception);
+        }
+    }
+
+    private void validateConfiguration() {
+        if (host == null || host.isBlank()) {
+            throw new IllegalStateException("DB_HOST não configurado");
+        }
+
+        if (database == null || database.isBlank()) {
+            throw new IllegalStateException("DB_NAME não configurado");
+        }
+
+        if (username == null || username.isBlank()) {
+            throw new IllegalStateException("DB_USERNAME não configurado");
+        }
+
+        if (password == null || password.isBlank()) {
+            throw new IllegalStateException("DB_PASSWORD não configurado");
         }
     }
 
@@ -121,48 +133,5 @@ public class JdbcCustomerRepository implements CustomerRepository {
         }
 
         return List.of("cliente");
-    }
-
-    private DatabaseSecret databaseSecret() {
-        DatabaseSecret current = cachedDatabaseSecret;
-
-        if (current != null) {
-            return current;
-        }
-
-        synchronized (this) {
-            if (cachedDatabaseSecret == null) {
-                cachedDatabaseSecret = parseDatabaseSecret(
-                        secretProvider.getSecret(dbSecretArn)
-                );
-            }
-            return cachedDatabaseSecret;
-        }
-    }
-
-    private DatabaseSecret parseDatabaseSecret(String secretJson) {
-        try {
-            DatabaseSecret database = objectMapper.readValue(
-                    secretJson,
-                    DatabaseSecret.class
-            );
-
-            if (database.host() == null
-                    || database.resolvedDatabase() == null
-                    || database.username() == null
-                    || database.password() == null) {
-                throw new IllegalStateException(
-                        "Secret do banco não contém host/database/username/password"
-                );
-            }
-
-            return database;
-
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException(
-                    "Secret do banco não contém JSON válido",
-                    exception
-            );
-        }
     }
 }

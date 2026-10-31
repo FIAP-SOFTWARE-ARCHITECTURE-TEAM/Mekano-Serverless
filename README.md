@@ -1,30 +1,26 @@
-<<<<<<< HEAD
-# Mekano-Serverless
-Repositório  para uso exclusivo do serviço serverless de validação de CPF
-=======
-# Mekano-Serverless — Java + Quarkus
+# Mekano-Serverless — Lambda Auth
 
-AWS Lambda para autenticação de cliente do Mekano.
+Serviço serverless responsável por autenticar clientes do Mekano por CPF e emitir JWT Ed25519.
 
 ## Stack
 
-- Java 17 (AWS Lambda `java17.al2023`)
-- Quarkus 3.40.1 LTS
-- `quarkus-amazon-lambda`
+- Java 17
+- Quarkus 3.40.1.1
+- AWS Lambda
 - PostgreSQL JDBC
-- AWS Secrets Manager
 - JWT Ed25519 / EdDSA
 - Maven
 - Terraform
 - JUnit 5 + Mockito
+- GitHub Actions + OIDC
 
 ## Responsabilidade
 
-A Function executa:
+A Lambda executa:
 
 1. validação matemática do CPF;
 2. consulta do cliente no PostgreSQL;
-3. validação do status do cliente;
+3. validação de cliente ativo;
 4. geração de access token JWT;
 5. assinatura Ed25519 (`alg=EdDSA`).
 
@@ -36,74 +32,33 @@ Cliente
    | POST /auth/token
    v
 API Gateway HTTP API
+(Mekano-Infrastructure-K8s)
    |
    v
-AWS Lambda
-Java + Quarkus
+Lambda Auth
+(Mekano-Serverless)
    |
    +--> CPF Validator
    |
-   +--> Secrets Manager
-   |      |
-   |      +--> DB secret
-   |      +--> Ed25519 private key
-   |
-   +--> PostgreSQL / RDS Proxy
+   +--> PostgreSQL / RDS
    |      |
    |      +--> auth_customer_view
    |
-   +--> JWT EdDSA
+   +--> JWT Ed25519
    v
 200 access_token
 
-Cliente
-   |
-   | Authorization: Bearer <JWT>
-   v
-Mekano-API / Quarkus / EKS
-   |
-   +--> valida com a chave pública Ed25519
+VPC compartilhada 10.20.0.0/16
+├── EKS
+├── Lambda Auth
+└── RDS
 ```
 
-## Estrutura
+O API Gateway não pertence a este repositório. Ele é criado pelo `Mekano-Infrastructure-K8s`.
 
-```text
-src/main/java/com/fiap/mekano/serverless/auth/
-├── application/
-│   ├── AuthenticationService.java
-│   └── CpfValidator.java
-├── domain/
-│   ├── AuthenticationResult.java
-│   ├── Customer.java
-│   ├── exception/
-│   └── port/
-├── infrastructure/
-│   ├── database/
-│   ├── jwt/
-│   └── secrets/
-└── entrypoint/
-    ├── AuthLambda.java
-    └── AuthRequest.java
-```
-
-A estrutura segue Ports & Adapters:
-
-```text
-entrypoint
-     |
-     v
-application
-     |
-     v
-domain ports
-  /       \
- v         v
-database  jwt/secrets
-```
+O Serverless também não cria VPC, RDS, Secrets Manager ou VPC Peering.
 
 ## Endpoint
-
-### Request
 
 ```http
 POST /auth/token
@@ -114,7 +69,7 @@ Content-Type: application/json
 }
 ```
 
-### Resposta
+Resposta:
 
 ```json
 {
@@ -126,11 +81,11 @@ Content-Type: application/json
 
 ## JWT
 
-Exemplo de claims:
+Claims principais:
 
 ```json
 {
-  "iss": "mekano-auth",
+  "iss": "mekano-api",
   "aud": "mekano-api",
   "sub": "UUID-CLIENTE",
   "name": "Cliente",
@@ -152,35 +107,9 @@ Header:
 }
 ```
 
-A assinatura é produzida usando a implementação `Ed25519` do próprio JDK.
-
-## Segurança
-
-Cliente inexistente e cliente inativo retornam a mesma resposta:
-
-```http
-HTTP/1.1 401 Unauthorized
-```
-
-```json
-{
-  "error": "AUTHENTICATION_FAILED"
-}
-```
-
-Isso reduz enumeração de CPFs cadastrados.
-
-O CPF não é inserido no JWT e CPF/token/chave privada não são registrados nos logs.
-
-> O fluxo CPF → JWT atende ao requisito do projeto. Em produção, CPF sozinho
-> não deve ser tratado como prova forte de identidade; adicione OTP, senha,
-> passkey ou outro fator.
-
 ## Banco de dados
 
-A Function não depende diretamente das tabelas internas do Mekano-API.
-
-Ela utiliza:
+A Lambda consulta a view:
 
 ```text
 auth_customer_view
@@ -196,217 +125,151 @@ status        VARCHAR
 roles         TEXT[]
 ```
 
-Adapte:
+O SQL de referência está em:
 
 ```text
 sql/auth_customer_view.example.sql
 ```
 
-ao schema real do Mekano.
+A view deve ser criada por migration no `Mekano-API`.
 
-## Secrets Manager
+## Configuração de runtime
 
-### Banco
-
-`DB_SECRET_ARN`:
-
-```json
-{
-  "host": "mekano-db.xxxxx.us-east-1.rds.amazonaws.com",
-  "port": 5432,
-  "dbname": "mekano",
-  "username": "mekano",
-  "password": "..."
-}
-```
-
-Também é aceito `database` no lugar de `dbname`.
-
-### Chave privada
-
-`JWT_PRIVATE_KEY_SECRET_ARN` pode conter o PEM diretamente:
+O workflow injeta as variáveis diretamente na configuração da Lambda:
 
 ```text
------BEGIN PRIVATE KEY-----
-...
------END PRIVATE KEY-----
+DB_HOST
+DB_PORT
+DB_NAME
+DB_USERNAME
+DB_PASSWORD
+JWT_PRIVATE_KEY_B64
+JWT_ISSUER
+JWT_AUDIENCE
+JWT_TTL_SECONDS
+JWT_KEY_ID
+ACTIVE_STATUSES
 ```
 
-ou:
+Secrets usados no GitHub Actions:
 
-```json
-{
-  "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
-}
+```text
+DB_USERNAME
+DB_PASSWORD
+JWT_PRIVATE_KEY
 ```
 
-A chave privada fica somente na Function.
+Variáveis recomendadas:
 
-O Mekano-API recebe a chave pública.
-
-## Gerar Ed25519
-
-PowerShell:
-
-```powershell
-.\scripts\generate-keys.ps1
+```text
+AWS_ROLE_ARN
+AWS_REGION=us-east-1
+TF_STATE_BUCKET
+DB_NAME=mekano
+JWT_ISSUER=mekano-api
+JWT_AUDIENCE=mekano-api
 ```
 
-## Testes
+## Rede
 
-```powershell
-mvn clean test
+O Terraform descobre a VPC por:
+
+```text
+Project=mekano
+Environment=dev|prod
 ```
 
-ou:
+A Lambda usa as private subnets marcadas com:
 
-```powershell
+```text
+kubernetes.io/role/internal-elb=1
+```
+
+O RDS `mekano-<env>` deve estar na mesma VPC.
+
+## Build e testes
+
+```bash
 mvn clean verify
 ```
 
-## Executar localmente
-
-O Quarkus AWS Lambda fornece um mock do ambiente Lambda em dev mode.
-
-```powershell
-mvn quarkus:dev
-```
-
-Em outro terminal:
-
-```powershell
-Invoke-RestMethod `
-  -Method Post `
-  -Uri "http://localhost:8080" `
-  -ContentType "application/json" `
-  -Body (Get-Content events/auth-token.json -Raw)
-```
-
-Para uma execução completa você precisará de Secrets Manager/credenciais AWS
-e de acesso ao PostgreSQL, ou substituir os adapters por versões locais.
-
-## Build da Lambda
-
-```powershell
-mvn clean package
-```
-
-O `quarkus-amazon-lambda` gera:
+O artefato da Lambda é:
 
 ```text
 target/function.zip
 ```
 
-Esse é o artefato enviado para AWS Lambda.
-
-## Handler AWS
-
-Não configure o nome da classe `AuthLambda` diretamente no console.
-
-Para JVM Quarkus, use:
-
-```text
-io.quarkus.amazon.lambda.runtime.QuarkusStreamHandler::handleRequest
-```
-
-O `application.properties` seleciona internamente:
-
-```properties
-quarkus.lambda.handler=auth
-```
-
-que corresponde a:
-
-```java
-@Named("auth")
-public class AuthLambda ...
-```
-
 ## Terraform
 
-Primeiro faça o build:
+O Serverless cria somente:
 
-```powershell
-mvn clean package
-```
-
-Depois:
-
-```powershell
-cd infra\terraform
-
-Copy-Item terraform.tfvars.example terraform.tfvars
-
-terraform init
-terraform fmt
-terraform validate
-terraform plan
-terraform apply
-```
-
-O Terraform usa:
-
-```text
-../../target/function.zip
-```
-
-e cria:
-
-- IAM role;
-- CloudWatch Log Group;
 - Lambda;
-- Security Group;
-- regra 5432 para PostgreSQL;
-- API Gateway HTTP API;
-- rota `POST /auth/token`;
-- integração API Gateway → Lambda.
+- IAM runtime role;
+- Security Group da Lambda;
+- CloudWatch Log Group.
 
-## Testar na AWS
+Não cria:
 
-```powershell
-$URL = terraform output -raw auth_token_url
+- API Gateway;
+- Secrets Manager;
+- VPC;
+- RDS;
+- VPC Peering.
 
-Invoke-RestMethod `
-  -Method Post `
-  -Uri $URL `
-  -ContentType "application/json" `
-  -Body '{"cpf":"52998224725"}'
-```
+## CI/CD
 
-## RDS Proxy
-
-Para produção, configure:
+PR para `develop` ou `main` executa:
 
 ```text
-DB_HOST_OVERRIDE
+Build + Tests
+Terraform fmt
+Terraform validate
 ```
 
-com o endpoint do RDS Proxy.
+Deploy automático ocorre somente em push para `main`.
 
-Assim o código continua usando as credenciais do Secret, mas abre a conexão
-contra o Proxy.
+Para DEV, o deploy pode ser executado manualmente em `develop` via `workflow_dispatch`.
 
-## Atenção à rede
+Mapeamento:
 
-Como a Lambda está na VPC para acessar PostgreSQL/RDS, ela também precisa
-conseguir acessar o AWS Secrets Manager.
+```text
+develop -> dev
+main    -> prod
+```
 
-A subnet privada deve possuir uma destas opções:
+Destroy é somente manual e exige:
 
-- saída via NAT Gateway; ou
-- VPC Interface Endpoint para Secrets Manager.
+```text
+action=destroy
+confirm=destroy
+```
 
-Sem isso a Function pode conseguir alcançar o RDS, mas falhar ao buscar os
-secrets.
+## Smoke test
 
-## Próxima integração
+O workflow executa um smoke test direto na Lambda com CPF inválido e espera HTTP 400.
 
-O próximo passo é ajustar `auth_customer_view` ao banco real do `Mekano-API`
-e configurar o Mekano-API para validar:
+Esse smoke test valida inicialização e handler, mas não valida a consulta real ao PostgreSQL. Para validar integração completa é necessário testar um CPF válido existente depois que `auth_customer_view` estiver disponível no banco.
 
-- assinatura Ed25519;
-- `iss=mekano-auth`;
-- `aud=mekano-api`;
-- `exp`;
-- `groups`.
->>>>>>> 9d994c9 (criação do mekano serveless)
+## Segurança
+
+Cliente inexistente e cliente inativo retornam a mesma resposta `401 AUTHENTICATION_FAILED`, reduzindo enumeração de CPFs.
+
+CPF, senha, JWT e chave privada não devem ser registrados em logs.
+
+## Dependências de infraestrutura
+
+A ordem recomendada é:
+
+```text
+1. Mekano-Infrastructure-K8s
+   -> VPC/EKS/Gateway
+
+2. Mekano-Infrastructure-Database
+   -> RDS na mesma VPC
+
+3. Mekano-API
+   -> migration auth_customer_view
+
+4. Mekano-Serverless
+   -> Lambda Auth
+```

@@ -1,8 +1,8 @@
+
 package com.fiap.mekano.serverless.auth.infrastructure.jwt;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fiap.mekano.serverless.auth.domain.Customer;
-import com.fiap.mekano.serverless.auth.domain.port.SecretProvider;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -12,7 +12,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Ed25519JwtTokenServiceTest {
 
@@ -27,18 +28,21 @@ class Ed25519JwtTokenServiceTest {
                 %s
                 -----END PRIVATE KEY-----
                 """.formatted(
-                Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+                Base64.getMimeEncoder(
+                                64,
+                                "\n".getBytes(StandardCharsets.US_ASCII)
+                        )
                         .encodeToString(keyPair.getPrivate().getEncoded())
         );
 
-        SecretProvider secretProvider = secretId -> privatePem;
+        String privateKeyBase64 = Base64.getEncoder()
+                .encodeToString(privatePem.getBytes(StandardCharsets.UTF_8));
 
         Ed25519JwtTokenService service =
                 new Ed25519JwtTokenService(
-                        secretProvider,
                         new ObjectMapper(),
-                        "jwt-secret",
-                        "mekano-auth",
+                        privateKeyBase64,
+                        "mekano-api",
                         "mekano-api",
                         900,
                         "key-01"
@@ -61,9 +65,7 @@ class Ed25519JwtTokenServiceTest {
 
         Signature verifier = Signature.getInstance("Ed25519");
         verifier.initVerify(keyPair.getPublic());
-        verifier.update(
-                signingInput.getBytes(StandardCharsets.US_ASCII)
-        );
+        verifier.update(signingInput.getBytes(StandardCharsets.US_ASCII));
 
         assertTrue(
                 verifier.verify(

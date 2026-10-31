@@ -2,22 +2,5 @@ aws_region   = "us-east-1"
 project_name = "mekano"
 environment  = "dev"
 
-vpc_id = "vpc-xxxxxxxx"
-
-private_subnet_ids = [
-  "subnet-xxxxxxxx",
-  "subnet-yyyyyyyy"
-]
-
-rds_security_group_id = "sg-xxxxxxxx"
-
-db_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:mekano/db-xxxxxx"
-
-jwt_private_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:mekano/jwt/private-xxxxxx"
-
-# Produção: prefira RDS Proxy.
-# db_host_override = "mekano.proxy-xxxxxxxx.us-east-1.rds.amazonaws.com"
-
-cors_allowed_origins = [
-  "https://app.mekano.com.br"
-]
+# A VPC, subnets privadas e RDS são descobertos via data sources por tags.
+# Não definir secrets aqui. DB_USERNAME/DB_PASSWORD/JWT_PRIVATE_KEY devem vir do GitHub Actions.
