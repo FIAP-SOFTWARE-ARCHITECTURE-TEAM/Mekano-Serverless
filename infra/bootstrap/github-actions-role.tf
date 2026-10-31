@@ -17,7 +17,7 @@ variable "tf_state_bucket" { type = string }
 variable "tf_lock_table"   { type = string }
 
 resource "aws_iam_role" "github_actions_serverless" {
-  name = "mekano-serverless-github-actions"
+  name = "mekano-lambda-auth-github-actions"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -30,8 +30,8 @@ resource "aws_iam_role" "github_actions_serverless" {
         }
         StringLike = {
           "token.actions.githubusercontent.com:sub" = [
-            "repo:${var.github_org}/${var.github_repo}:environment:dev",
-            "repo:${var.github_org}/${var.github_repo}:pull_request"
+            "repo:${var.github_org}/${var.github_repo}:ref:refs/heads/develop",
+            "repo:${var.github_org}/${var.github_repo}:ref:refs/heads/main"
           ]
         }
       }
