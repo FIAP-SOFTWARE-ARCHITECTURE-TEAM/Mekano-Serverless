@@ -1,0 +1,17 @@
+
+{
+  "version": "2.0",
+  "routeKey": "POST /auth/token",
+  "rawPath": "/auth/token",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "requestContext": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/token"
+    }
+  },
+  "body": "{\"cpf\":\"11111111111\"}",
+  "isBase64Encoded": false
+}

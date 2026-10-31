@@ -1,3 +1,4 @@
+
 variable "aws_region" {
   type    = string
   default = "us-east-1"
@@ -22,19 +23,4 @@ variable "environment" {
 variable "lambda_zip_path" {
   type    = string
   default = "../../target/function.zip"
-}
-
-variable "jwt_issuer" {
-  type    = string
-  default = "mekano-auth"
-}
-
-variable "jwt_audience" {
-  type    = string
-  default = "mekano-api"
-}
-
-variable "cors_allowed_origins" {
-  type    = list(string)
-  default = ["*"]
 }

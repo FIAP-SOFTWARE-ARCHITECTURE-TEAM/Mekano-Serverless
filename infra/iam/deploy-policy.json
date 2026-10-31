@@ -9,9 +9,9 @@
         "ec2:DescribeSubnets",
         "ec2:DescribeSecurityGroups",
         "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeNetworkInterfaces",
         "ec2:DescribeTags",
-        "rds:DescribeDBInstances",
-        "secretsmanager:DescribeSecret"
+        "rds:DescribeDBInstances"
       ],
       "Resource": "*"
     },
@@ -35,14 +35,6 @@
       "Effect": "Allow",
       "Action": [
         "lambda:*"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ManageApiGateway",
-      "Effect": "Allow",
-      "Action": [
-        "apigateway:*"
       ],
       "Resource": "*"
     },
@@ -80,7 +72,7 @@
         "iam:UntagRole",
         "iam:PassRole"
       ],
-      "Resource": "arn:aws:iam::070165420894:role/mekano-lambda-auth-*"
+      "Resource": "arn:aws:iam::563691830014:role/mekano-auth-*"
     },
     {
       "Sid": "TerraformStateBucket",
@@ -89,7 +81,7 @@
         "s3:GetBucketLocation",
         "s3:ListBucket"
       ],
-      "Resource": "arn:aws:s3:::fiap-mekano-tfstate-070165420894"
+      "Resource": "arn:aws:s3:::mekano-k8s-tfstate-giovanni-admin"
     },
     {
       "Sid": "TerraformStateObjects",
@@ -99,7 +91,7 @@
         "s3:PutObject",
         "s3:DeleteObject"
       ],
-      "Resource": "arn:aws:s3:::fiap-mekano-tfstate-070165420894/serverless/lambda-auth/*"
+      "Resource": "arn:aws:s3:::mekano-k8s-tfstate-giovanni-admin/serverless/lambda-auth/*"
     }
   ]
 }
