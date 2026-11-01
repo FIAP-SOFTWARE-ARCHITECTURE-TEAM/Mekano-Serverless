@@ -18,6 +18,14 @@ on:
         options:
           - deploy
           - destroy
+      environment:
+        description: "Ambiente alvo"
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - prod
       confirm:
         description: "Para destroy informe exatamente: destroy"
         required: false
@@ -109,8 +117,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-      TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+      TF_VAR_environment: ${{ inputs.environment || 'dev' }}
 
       # Secrets do GitHub Actions.
       DB_USERNAME: ${{ secrets.DB_USERNAME }}
@@ -147,6 +155,16 @@ jobs:
 
       - name: Confirm AWS identity
         run: aws sts get-caller-identity
+
+      - name: Confirm target environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Target environment: $ENVIRONMENT"
+          echo "Git branch: $GITHUB_REF"
+          if [ "$ENVIRONMENT" = "prod" ]; then
+            echo "PROD selecionado: o deploy só continuará se VPC e RDS mekano-prod já existirem."
+          fi
 
       - name: Validate one-VPC infrastructure
         shell: bash
@@ -289,8 +307,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-      TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+      TF_VAR_environment: ${{ inputs.environment || 'dev' }}
 
     steps:
       - uses: actions/checkout@v7
