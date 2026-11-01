@@ -294,8 +294,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
-      TF_VAR_environment: ${{ inputs.environment || 'dev' }}
+      ENVIRONMENT: dev
+      TF_VAR_environment: dev
 
     steps:
       - uses: actions/checkout@v7
