@@ -109,8 +109,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-      TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      ENVIRONMENT: dev
+      TF_VAR_environment: dev
 
       # Secrets do GitHub Actions.
       DB_USERNAME: ${{ secrets.DB_USERNAME }}
@@ -147,6 +147,11 @@ jobs:
 
       - name: Confirm AWS identity
         run: aws sts get-caller-identity
+
+      - name: Confirm target environment
+        run: |
+          echo "Target environment: dev"
+          echo "Git branch: $GITHUB_REF"
 
       - name: Validate one-VPC infrastructure
         shell: bash
@@ -289,8 +294,8 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
-      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-      TF_VAR_environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
+      ENVIRONMENT: dev
+      TF_VAR_environment: dev
 
     steps:
       - uses: actions/checkout@v7
