@@ -1,0 +1,17 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /auth/token/equipe",
+  "rawPath": "/auth/token/equipe",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "requestContext": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/token/equipe",
+      "sourceIp": "203.0.113.10"
+    }
+  },
+  "body": "{\"usuario\":\"exemplo\"}",
+  "isBase64Encoded": false
+}

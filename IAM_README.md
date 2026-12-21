@@ -37,34 +37,52 @@ O workflow não usa GitHub Environment. Portanto o subject OIDC é baseado em `r
 
 A policy `infra/iam/deploy-policy.json` permite ao GitHub Actions:
 
-- consultar VPC, subnets, security groups, ENIs e RDS;
-- criar/alterar/remover o Security Group da Lambda;
+- consultar VPC, subnets, route tables, security groups, ENIs, VPC endpoints e RDS;
+- criar/alterar/remover o Security Group da Lambda e os VPC endpoints (DynamoDB e Secrets Manager);
 - criar/alterar/remover a Lambda;
 - criar/alterar/remover o CloudWatch Log Group;
 - criar/alterar/remover a IAM runtime role da Lambda;
 - executar `iam:PassRole` para roles `mekano-auth-*`;
+- criar/alterar/remover a tabela DynamoDB `login_tentativas`, os contêineres de segredos `mekano/*/auth/*` e o HTTP API do login;
 - ler/gravar o state do Serverless no bucket configurado para Terraform.
 
 O Serverless **não** cria ou gerencia:
 
-- API Gateway;
-- Secrets Manager;
 - RDS;
 - VPC;
 - VPC Peering;
 - regras do Security Group do RDS.
 
-## Secrets de runtime
+## Fonte canônica
 
-Os valores sensíveis são mantidos em GitHub Actions Secrets:
+`infra/iam/deploy-policy.json` é a **fonte canônica** da policy de deploy. `infra/bootstrap/github-actions-role.tf` não repete as permissões: lê o JSON com `file()`, então os dois não divergem. Mudou permissão, edite só o JSON e reaplique o bootstrap.
 
-```text
-DB_USERNAME
-DB_PASSWORD
-JWT_PRIVATE_KEY
+## Role única e reaplicação do bootstrap
+
+Há **uma só** role de deploy: `mekano-lambda-auth-github-actions`. O bootstrap (`infra/bootstrap/github-actions-role.tf`) a cria com a trust lida de `infra/iam/trust-policy.json` (`file()`) e a policy de `infra/iam/deploy-policy.json`. A role antiga `mekano-serverless-github-actions` (trust por `environment:dev`/`pull_request`) deixou de existir no código.
+
+Para reaplicar (operador, credencial administrativa; o CI não consegue, pois a role não se autogerencia):
+
+```bash
+cd infra/bootstrap
+terraform init
+# Se a role já existe na conta (é a que o workflow usa), importe antes do apply:
+terraform import aws_iam_role.github_actions_serverless mekano-lambda-auth-github-actions
+terraform import aws_iam_role_policy.github_actions_serverless mekano-lambda-auth-github-actions:mekano-serverless-deploy
+terraform plan   # confira antes
+terraform apply
 ```
 
-O workflow converte o PEM Ed25519 para Base64 e atualiza o environment da Lambda sem imprimir o conteúdo.
+Efeitos do reapply, a conferir no `plan`:
+
+- a trust e a policy inline passam a ser exatamente os JSON versionados (a role existente é sobrescrita; permissões que só existiam fora do JSON são removidas, mas o JSON já cobre o que o workflow usa);
+- sem o `import`, o apply falha com `EntityAlreadyExists` e não altera nada (o deploy segue funcionando);
+- se o state antigo do bootstrap ainda tiver `mekano-serverless-github-actions`, o plan a destrói; confirme que nenhum fluxo a usa antes de aplicar;
+- a policy inline chama-se `mekano-serverless-deploy`; se a role atual usa outro nome de policy inline, o apply cria a nova e a antiga continua anexada até ser removida manualmente.
+
+## Secrets de runtime
+
+Os valores sensíveis ficam no **Secrets Manager** (chave privada do JWT, credencial somente leitura do banco, segredo do HMAC e segredos de serviço). O Terraform cria só os contêineres (`infra/terraform/secrets.tf`) e o operador grava os valores fora do repositório. O workflow não usa mais `DB_USERNAME`, `DB_PASSWORD` nem `JWT_PRIVATE_KEY` do GitHub Secrets (RN-062-4). A role de deploy ganhou permissão para DynamoDB (`login_tentativas`), contêineres de segredos `mekano/*/auth/*`, HTTP API e filtro de métrica.
 
 ## Fluxo
 
@@ -77,19 +95,23 @@ mekano-lambda-auth-github-actions
       |
       | Terraform
       v
-Lambda + SG + Logs + Runtime IAM
+Lambda + SG + Logs + Runtime IAM + DynamoDB + HTTP API + contêineres de segredos
 
-GitHub Secrets
+Operador (fora do repositório)
       |
       v
-Lambda Environment
+Secrets Manager (valores dos segredos)
+      |
+      v
+Lambda (leitura em runtime)
 ```
 
 ## Dependências
 
 Antes do deploy DEV/PROD:
 
-1. a VPC `Project=mekano, Environment=<env>` deve existir;
-2. o RDS `mekano-<env>` deve estar na mesma VPC;
-3. a view `auth_customer_view` deve existir no banco;
-4. `AWS_ROLE_ARN`, `TF_STATE_BUCKET`, `DB_USERNAME`, `DB_PASSWORD` e `JWT_PRIVATE_KEY` devem estar configurados no GitHub.
+1. a VPC com tag `Name=mekano-vpc` deve existir (ambiente único, ADR-023);
+2. o RDS do Registry (`mekano-registry-service-prod-db`) deve estar na mesma VPC;
+3. o banco do Registry deve ter `clientes.perfis` e `usuarios_equipe` (tasks RN-062-7 e RN-063-6 do Registry);
+4. `AWS_ROLE_ARN` e `TF_STATE_BUCKET` devem estar configurados no GitHub;
+5. depois do primeiro apply, o operador grava os valores dos segredos listados em `terraform output auth_secret_names`.

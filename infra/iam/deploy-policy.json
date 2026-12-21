@@ -11,6 +11,10 @@
         "ec2:DescribeSecurityGroupRules",
         "ec2:DescribeNetworkInterfaces",
         "ec2:DescribeTags",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribePrefixLists",
+        "ec2:DescribeVpcEndpoints",
         "rds:DescribeDBInstances"
       ],
       "Resource": "*"
@@ -31,12 +35,70 @@
       "Resource": "*"
     },
     {
+      "Sid": "ManageVpcEndpoints",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateVpcEndpoint",
+        "ec2:ModifyVpcEndpoint",
+        "ec2:DeleteVpcEndpoints"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "ManageLambda",
       "Effect": "Allow",
       "Action": [
         "lambda:*"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "ManageLoginAttemptsTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DeleteTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:DescribeContinuousBackups",
+        "dynamodb:DescribeTimeToLive",
+        "dynamodb:UpdateTimeToLive",
+        "dynamodb:ListTagsOfResource",
+        "dynamodb:TagResource",
+        "dynamodb:UntagResource"
+      ],
+      "Resource": "arn:aws:dynamodb:*:563691830014:table/mekano-*-login_tentativas"
+    },
+    {
+      "Sid": "ManageAuthSecretContainers",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret",
+        "secretsmanager:DeleteSecret",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:TagResource",
+        "secretsmanager:UntagResource",
+        "secretsmanager:UpdateSecret"
+      ],
+      "Resource": "arn:aws:secretsmanager:*:563691830014:secret:mekano/*/auth/*"
+    },
+    {
+      "Sid": "ManageAuthHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET",
+        "apigateway:POST",
+        "apigateway:PUT",
+        "apigateway:PATCH",
+        "apigateway:DELETE",
+        "apigateway:TagResource",
+        "apigateway:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:*::/apis",
+        "arn:aws:apigateway:*::/apis/*",
+        "arn:aws:apigateway:*::/tags/*"
+      ]
     },
     {
       "Sid": "ManageCloudWatchLogs",
@@ -49,7 +111,10 @@
         "logs:TagResource",
         "logs:UntagResource",
         "logs:PutRetentionPolicy",
-        "logs:DeleteRetentionPolicy"
+        "logs:DeleteRetentionPolicy",
+        "logs:PutMetricFilter",
+        "logs:DeleteMetricFilter",
+        "logs:DescribeMetricFilters"
       ],
       "Resource": "*"
     },

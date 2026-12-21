@@ -52,8 +52,16 @@ jobs:
           java-version: "17"
           cache: maven
 
+      # Inclui o gate de cobertura do JaCoCo (mínimo de 80% de linhas, RN-052).
       - name: Maven verify
         run: mvn -B -ntp -U clean verify
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mekano-auth-coverage
+          path: target/site/jacoco
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Validate Lambda package
         run: |
@@ -112,15 +120,13 @@ jobs:
       ENVIRONMENT: dev
       TF_VAR_environment: dev
 
-      # Secrets do GitHub Actions.
-      DB_USERNAME: ${{ secrets.DB_USERNAME }}
-      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-      JWT_PRIVATE_KEY: ${{ secrets.JWT_PRIVATE_KEY }}
-
-      # Configurações não sensíveis.
-      DB_NAME: ${{ vars.DB_NAME || 'mekano' }}
-      JWT_ISSUER: ${{ vars.JWT_ISSUER || 'mekano-api' }}
-      JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE || 'mekano-api' }}
+      # Configuração não sensível. Credencial do banco, chave privada do JWT,
+      # segredo do HMAC e segredos de serviço ficam no Secrets Manager
+      # (provisionado em infra/terraform/secrets.tf, valores gravados fora do
+      # repositório); nada disso passa por GitHub Secrets nem pela configuração
+      # da Lambda (RN-062-4).
+      TF_VAR_registry_db_name: ${{ vars.DB_NAME || 'mekano_registry' }}
+      TF_VAR_registry_db_identifier: ${{ vars.REGISTRY_DB_IDENTIFIER || 'mekano-registry-service-prod-db' }}
 
     steps:
       - uses: actions/checkout@v7
@@ -129,14 +135,6 @@ jobs:
         with:
           name: mekano-auth-function
           path: target
-
-      - name: Validate required secrets
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$DB_USERNAME"
-          test -n "$DB_PASSWORD"
-          test -n "$JWT_PRIVATE_KEY"
 
       - name: Configure AWS credentials with OIDC
         uses: aws-actions/configure-aws-credentials@v6
@@ -160,8 +158,7 @@ jobs:
 
           VPC_ID="$(aws ec2 describe-vpcs \
             --filters \
-              "Name=tag:Project,Values=mekano" \
-              "Name=tag:Environment,Values=$ENVIRONMENT" \
+              "Name=tag:Name,Values=mekano-vpc" \
               "Name=state,Values=available" \
             --query 'Vpcs[0].VpcId' \
             --output text)"
@@ -169,7 +166,7 @@ jobs:
           test -n "$VPC_ID" && test "$VPC_ID" != "None"
 
           DB_VPC_ID="$(aws rds describe-db-instances \
-            --db-instance-identifier "mekano-$ENVIRONMENT" \
+            --db-instance-identifier "$TF_VAR_registry_db_identifier" \
             --query 'DBInstances[0].DBSubnetGroup.VpcId' \
             --output text)"
 
@@ -216,52 +213,16 @@ jobs:
         working-directory: infra/terraform
         run: terraform apply -input=false -auto-approve tfplan
 
-      - name: Configure Lambda runtime secrets
+      # A configuração da Lambda agora vem do Terraform (só valores não sensíveis);
+      # os segredos são lidos do Secrets Manager em runtime.
+      - name: Wait for Lambda update
         working-directory: infra/terraform
         shell: bash
         run: |
           set -euo pipefail
 
-          FUNCTION_NAME="$(terraform output -raw auth_lambda_name)"
-          DB_HOST="$(terraform output -raw mekano_rds_address)"
-
-          # Converte o PEM para Base64 sem imprimir o conteúdo.
-          JWT_PRIVATE_KEY_B64="$(printf '%s' "$JWT_PRIVATE_KEY" | base64 -w 0)"
-
-          ENVIRONMENT_JSON="$(jq -cn \
-            --arg dbHost "$DB_HOST" \
-            --arg dbPort "5432" \
-            --arg dbName "$DB_NAME" \
-            --arg dbUsername "$DB_USERNAME" \
-            --arg dbPassword "$DB_PASSWORD" \
-            --arg jwtPrivateKeyB64 "$JWT_PRIVATE_KEY_B64" \
-            --arg jwtIssuer "$JWT_ISSUER" \
-            --arg jwtAudience "$JWT_AUDIENCE" \
-            '{
-              Variables: {
-                DB_HOST: $dbHost,
-                DB_PORT: $dbPort,
-                DB_NAME: $dbName,
-                DB_USERNAME: $dbUsername,
-                DB_PASSWORD: $dbPassword,
-                JWT_PRIVATE_KEY_B64: $jwtPrivateKeyB64,
-                JWT_ISSUER: $jwtIssuer,
-                JWT_AUDIENCE: $jwtAudience,
-                JWT_TTL_SECONDS: "900",
-                JWT_KEY_ID: "mekano-ed25519-01",
-                ACTIVE_STATUSES: "ATIVO,ACTIVE"
-              }
-            }')"
-
-          # O output é filtrado para não expor Environment.Variables.
-          aws lambda update-function-configuration \
-            --function-name "$FUNCTION_NAME" \
-            --environment "$ENVIRONMENT_JSON" \
-            --query 'FunctionName' \
-            --output text >/dev/null
-
           aws lambda wait function-updated \
-            --function-name "$FUNCTION_NAME"
+            --function-name "$(terraform output -raw auth_lambda_name)"
 
       - name: Smoke test Lambda directly
         working-directory: infra/terraform
@@ -271,17 +232,23 @@ jobs:
 
           FUNCTION_NAME="$(terraform output -raw auth_lambda_name)"
 
-          aws lambda invoke \
-            --function-name "$FUNCTION_NAME" \
-            --cli-binary-format raw-in-base64-out \
-            --payload fileb://../../events/auth-token-invalid.json \
-            /tmp/lambda-response.json \
-            --query 'StatusCode' \
-            --output text >/dev/null
+          # Cliente, equipe e serviço: payload incompleto deve voltar 400
+          # (a validação ocorre antes do limite de tentativas e dos acessos externos).
+          for EVENT in auth-token-invalid auth-token-equipe-invalid auth-token-servico-invalid; do
+            echo "Smoke test: $EVENT"
 
-          cat /tmp/lambda-response.json
+            aws lambda invoke \
+              --function-name "$FUNCTION_NAME" \
+              --cli-binary-format raw-in-base64-out \
+              --payload "fileb://../../events/$EVENT.json" \
+              /tmp/lambda-response.json \
+              --query 'StatusCode' \
+              --output text >/dev/null
 
-          jq -e '.statusCode == 400' /tmp/lambda-response.json >/dev/null
+            cat /tmp/lambda-response.json
+
+            jq -e '.statusCode == 400' /tmp/lambda-response.json >/dev/null
+          done
 
   destroy:
     name: Destroy Lambda
