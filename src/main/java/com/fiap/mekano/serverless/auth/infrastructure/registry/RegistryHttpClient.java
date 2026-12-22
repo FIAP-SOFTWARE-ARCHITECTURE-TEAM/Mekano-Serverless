@@ -58,7 +58,7 @@ public class RegistryHttpClient implements CustomerRepository, TeamUserRepositor
     ) {
         this.tokenService = tokenService;
         this.objectMapper = objectMapper;
-        this.baseUrl = baseUrl.map(value -> value.trim().replaceAll("/+$", ""))
+        this.baseUrl = baseUrl.map(value -> withoutTrailingSlashes(value.trim()))
                 .filter(value -> !value.isEmpty());
         this.timeout = Duration.ofMillis(timeoutMillis);
         this.http = HttpClient.newBuilder()
@@ -152,6 +152,14 @@ public class RegistryHttpClient implements CustomerRepository, TeamUserRepositor
         } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
             throw new RegistryUnavailableException("invalid-response");
         }
+    }
+
+    private static String withoutTrailingSlashes(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '/') {
+            end--;
+        }
+        return value.substring(0, end);
     }
 
     private static UUID uuid(JsonNode body) {
