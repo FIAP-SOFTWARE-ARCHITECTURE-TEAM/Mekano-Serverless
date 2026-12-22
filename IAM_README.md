@@ -37,7 +37,7 @@ O workflow não usa GitHub Environment. Portanto o subject OIDC é baseado em `r
 
 A policy `infra/iam/deploy-policy.json` permite ao GitHub Actions:
 
-- consultar VPC, subnets, route tables, security groups, ENIs, VPC endpoints e RDS;
+- consultar VPC, subnets, route tables, security groups, ENIs e VPC endpoints;
 - criar/alterar/remover o Security Group da Lambda e os VPC endpoints (DynamoDB e Secrets Manager);
 - criar/alterar/remover a Lambda;
 - criar/alterar/remover o CloudWatch Log Group;
@@ -51,7 +51,7 @@ O Serverless **não** cria ou gerencia:
 - RDS;
 - VPC;
 - VPC Peering;
-- regras do Security Group do RDS.
+- qualquer acesso a banco (o login consulta o Registry por API, ADR-025).
 
 ## Fonte canônica
 
@@ -82,7 +82,7 @@ Efeitos do reapply, a conferir no `plan`:
 
 ## Secrets de runtime
 
-Os valores sensíveis ficam no **Secrets Manager** (chave privada do JWT, credencial somente leitura do banco, segredo do HMAC e segredos de serviço). O Terraform cria só os contêineres (`infra/terraform/secrets.tf`) e o operador grava os valores fora do repositório. O workflow não usa mais `DB_USERNAME`, `DB_PASSWORD` nem `JWT_PRIVATE_KEY` do GitHub Secrets (RN-062-4). A role de deploy ganhou permissão para DynamoDB (`login_tentativas`), contêineres de segredos `mekano/*/auth/*`, HTTP API e filtro de métrica.
+Os valores sensíveis ficam no **Secrets Manager** (chave privada do JWT, segredo do HMAC e segredos de serviço). O Terraform cria só os contêineres (`infra/terraform/secrets.tf`) e o operador grava os valores fora do repositório. O workflow não usa mais `DB_USERNAME`, `DB_PASSWORD` nem `JWT_PRIVATE_KEY` do GitHub Secrets (RN-062-4). A role de deploy ganhou permissão para DynamoDB (`login_tentativas`), contêineres de segredos `mekano/*/auth/*`, HTTP API e filtro de métrica.
 
 ## Fluxo
 
@@ -111,7 +111,7 @@ Lambda (leitura em runtime)
 Antes do deploy DEV/PROD:
 
 1. a VPC com tag `Name=mekano-vpc` deve existir (ambiente único, ADR-023);
-2. o RDS do Registry (`mekano-registry-service-prod-db`) deve estar na mesma VPC;
-3. o banco do Registry deve ter `clientes.perfis` e `usuarios_equipe` (tasks RN-062-7 e RN-063-6 do Registry);
+2. a variável `REGISTRY_API_URL` cadastrada no GitHub (ver "REGISTRY_API_URL e ordem de deploy" no README);
+3. o Registry publicado com as rotas `/internal/auth/**` e o Service `mekano-registry-internal`;
 4. `AWS_ROLE_ARN` e `TF_STATE_BUCKET` devem estar configurados no GitHub;
 5. depois do primeiro apply, o operador grava os valores dos segredos listados em `terraform output auth_secret_names`.

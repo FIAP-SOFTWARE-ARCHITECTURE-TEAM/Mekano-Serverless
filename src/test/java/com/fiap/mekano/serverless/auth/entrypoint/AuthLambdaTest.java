@@ -1,6 +1,5 @@
 package com.fiap.mekano.serverless.auth.entrypoint;
 
-import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,12 +10,12 @@ import com.fiap.mekano.serverless.auth.application.ServiceAuthenticationService;
 import com.fiap.mekano.serverless.auth.application.TeamAuthenticationService;
 import com.fiap.mekano.serverless.auth.domain.Customer;
 import com.fiap.mekano.serverless.auth.domain.TeamUser;
+import com.fiap.mekano.serverless.auth.domain.exception.RegistryUnavailableException;
 import com.fiap.mekano.serverless.auth.domain.port.CustomerRepository;
 import com.fiap.mekano.serverless.auth.domain.port.SecretReader;
 import com.fiap.mekano.serverless.auth.domain.port.ServiceSecretStore;
 import com.fiap.mekano.serverless.auth.domain.port.TeamUserRepository;
 import com.fiap.mekano.serverless.auth.infrastructure.jwt.Ed25519JwtTokenService;
-import com.fiap.mekano.serverless.auth.infrastructure.security.BcryptPasswordVerifier;
 import com.fiap.mekano.serverless.auth.support.FakeHasher;
 import com.fiap.mekano.serverless.auth.support.InMemoryLoginAttemptStore;
 import com.fiap.mekano.serverless.auth.support.MutableClock;
@@ -78,10 +77,9 @@ class AuthLambdaTest {
         serviceSecrets = mock(ServiceSecretStore.class);
 
         when(customers.findByCpf(CPF)).thenReturn(Optional.of(
-                new Customer(CUSTOMER_ID, CPF, "Cliente Teste", "ATIVO", List.of("cliente"))));
-        when(team.findActiveByUsername("maria")).thenReturn(Optional.of(new TeamUser(
-                TEAM_ID, "maria", "Maria Silva",
-                BCrypt.withDefaults().hashToString(6, PASSWORD.toCharArray()), "mecanico")));
+                new Customer(CUSTOMER_ID, "Cliente Teste", true, "cliente")));
+        when(team.authenticate("maria", PASSWORD)).thenReturn(Optional.of(
+                new TeamUser(TEAM_ID, "Maria Silva", "mecanico")));
         when(serviceSecrets.findSecret("execution")).thenReturn(Optional.of(SERVICE_SECRET));
 
         var tokens = new Ed25519JwtTokenService(MAPPER, mock(SecretReader.class), clock, Optional.empty(),
@@ -89,8 +87,8 @@ class AuthLambdaTest {
         var limiter = new LoginAttemptLimiter(store, new FakeHasher(), clock, 5, 15);
 
         lambda = new AuthLambda(
-                new AuthenticationService(new CpfValidator(), customers, tokens, limiter, "ATIVO,ACTIVE"),
-                new TeamAuthenticationService(team, new BcryptPasswordVerifier(), tokens, limiter),
+                new AuthenticationService(new CpfValidator(), customers, tokens, limiter),
+                new TeamAuthenticationService(team, tokens, limiter),
                 new ServiceAuthenticationService(serviceSecrets, tokens, limiter,
                         "execution,registry,billing,os,supplies-purchase,estoque"),
                 MAPPER);
@@ -176,7 +174,7 @@ class AuthLambdaTest {
         String other = "11144477735";
         when(customers.findByCpf(other)).thenReturn(Optional.empty());
         when(customers.findByCpf(CPF)).thenReturn(Optional.of(
-                new Customer(CUSTOMER_ID, CPF, "Inativo", "INATIVO", List.of("cliente"))));
+                new Customer(CUSTOMER_ID, "Inativo", false, "cliente")));
 
         Map<String, Object> unknown = customer(other, "10.0.0.1");
         Map<String, Object> inactive = customer(CPF, "10.0.0.2");
@@ -272,8 +270,6 @@ class AuthLambdaTest {
 
     @Test
     void teamWrongPasswordUnknownAndInactiveUserGetSame401() throws Exception {
-        when(team.findActiveByUsername("ghost")).thenReturn(Optional.empty());
-
         Map<String, Object> wrong = team("maria", "errada", "10.0.0.1");
         Map<String, Object> unknown = team("ghost", PASSWORD, "10.0.0.2");
 
@@ -336,6 +332,27 @@ class AuthLambdaTest {
         assertEquals(200, lambda.handleRequest(event, null).get("statusCode"));
     }
 
+    // ---------- ADR-025: Registry indisponível ----------
+
+    @Test
+    void registryUnavailableReturns503AndNeverCountsAsFailedAttempt() throws Exception {
+        when(customers.findByCpf(CPF)).thenThrow(new RegistryUnavailableException("status=500"));
+        when(team.authenticate("maria", PASSWORD)).thenThrow(new RegistryUnavailableException("timeout"));
+
+        for (int i = 0; i < 8; i++) {
+            Map<String, Object> customerResponse = customer(CPF, "10.0.0.1");
+            Map<String, Object> teamResponse = team("maria", PASSWORD, "10.0.0.1");
+
+            assertEquals(503, customerResponse.get("statusCode"));
+            assertEquals(503, teamResponse.get("statusCode"));
+            assertEquals("SERVICE_UNAVAILABLE", body(customerResponse).get("error").asText());
+            assertEquals("no-store", headers(teamResponse).get("cache-control"));
+            assertNotNull(body(teamResponse).get("request_id"));
+        }
+
+        assertTrue(store.items.isEmpty(), "503 não conta tentativa");
+    }
+
     // ---------- RN-064: limite de tentativas ----------
 
     @Test
@@ -350,7 +367,7 @@ class AuthLambdaTest {
         // cliente ativo e correto, durante o bloqueio: 429, sem consultar o Registry
         org.mockito.Mockito.clearInvocations(customers);
         when(customers.findByCpf(CPF)).thenReturn(Optional.of(
-                new Customer(CUSTOMER_ID, CPF, "Cliente Teste", "ATIVO", List.of("cliente"))));
+                new Customer(CUSTOMER_ID, "Cliente Teste", true, "cliente")));
 
         clock.advance(Duration.ofMinutes(5));
         Map<String, Object> blocked = customer(CPF, "10.0.0.99");
@@ -377,7 +394,7 @@ class AuthLambdaTest {
             customer(CPF, "10.0.0.1");
         }
         when(customers.findByCpf(CPF)).thenReturn(Optional.of(
-                new Customer(CUSTOMER_ID, CPF, "Cliente Teste", "ATIVO", List.of("cliente"))));
+                new Customer(CUSTOMER_ID, "Cliente Teste", true, "cliente")));
 
         assertEquals(200, customer(CPF, "10.0.0.1").get("statusCode"));
         assertEquals(0, store.attempts("CPF#" + new FakeHasher().hash(CPF)));
@@ -433,7 +450,8 @@ class AuthLambdaTest {
 
         assertEquals(429, blocked.get("statusCode"));
         assertFalse(blocked.get("body").toString().contains("access_token"));
-        verify(team, org.mockito.Mockito.times(5)).findActiveByUsername("maria");
+        verify(team, org.mockito.Mockito.times(5)).authenticate(
+                org.mockito.ArgumentMatchers.eq("maria"), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test

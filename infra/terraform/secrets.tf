@@ -28,15 +28,6 @@ resource "aws_secretsmanager_secret" "jwt_public_key" {
   tags = local.common_tags
 }
 
-# Credencial SOMENTE LEITURA do banco do Registry: JSON {"username": "...", "password": "..."}.
-resource "aws_secretsmanager_secret" "registry_db_readonly" {
-  name                    = "${local.secret_prefix}/registry-db-readonly"
-  description             = "Credencial somente leitura do banco do Registry usada pela funcao de login."
-  recovery_window_in_days = 7
-
-  tags = local.common_tags
-}
-
 # Segredo do HMAC-SHA256 das chaves do contador de tentativas (RN-064-2).
 resource "aws_secretsmanager_secret" "login_hmac" {
   name                    = "${local.secret_prefix}/login-hmac"

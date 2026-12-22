@@ -6,14 +6,12 @@ import com.fiap.mekano.serverless.auth.domain.TeamUser;
 import com.fiap.mekano.serverless.auth.domain.TokenSubject;
 import com.fiap.mekano.serverless.auth.domain.exception.AuthenticationFailedException;
 import com.fiap.mekano.serverless.auth.domain.exception.InvalidRequestException;
-import com.fiap.mekano.serverless.auth.domain.port.PasswordVerifier;
 import com.fiap.mekano.serverless.auth.domain.port.TeamUserRepository;
 import com.fiap.mekano.serverless.auth.domain.port.TokenService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -27,19 +25,16 @@ public class TeamAuthenticationService {
             Set.of("recepcionista", "mecanico", "almoxarife", "administrador");
 
     private final TeamUserRepository repository;
-    private final PasswordVerifier passwordVerifier;
     private final TokenService tokenService;
     private final LoginAttemptLimiter limiter;
 
     @Inject
     public TeamAuthenticationService(
             TeamUserRepository repository,
-            PasswordVerifier passwordVerifier,
             TokenService tokenService,
             LoginAttemptLimiter limiter
     ) {
         this.repository = repository;
-        this.passwordVerifier = passwordVerifier;
         this.tokenService = tokenService;
         this.limiter = limiter;
     }
@@ -77,19 +72,11 @@ public class TeamAuthenticationService {
     }
 
     private TeamUser verify(String username, String senha) {
-        Optional<TeamUser> found = repository.findActiveByUsername(username);
+        // Usuário inexistente, inativo e senha errada chegam iguais do Registry.
+        TeamUser user = repository.authenticate(username, senha)
+                .orElseThrow(AuthenticationFailedException::new);
 
-        if (found.isEmpty()) {
-            // Usuário inexistente ou inativo: mesmo tempo e mesma resposta da senha errada.
-            passwordVerifier.spendVerificationTime(senha);
-            throw new AuthenticationFailedException();
-        }
-
-        TeamUser user = found.get();
-
-        if (!passwordVerifier.matches(senha, user.passwordHash())
-                || user.profile() == null
-                || !PROFILES.contains(user.profile())) {
+        if (user.profile() == null || !PROFILES.contains(user.profile())) {
             throw new AuthenticationFailedException();
         }
 

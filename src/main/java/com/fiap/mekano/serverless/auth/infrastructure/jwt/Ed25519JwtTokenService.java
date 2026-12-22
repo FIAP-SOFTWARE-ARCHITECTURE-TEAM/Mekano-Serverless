@@ -75,6 +75,11 @@ public class Ed25519JwtTokenService implements TokenService {
 
     @Override
     public String generate(TokenSubject subject) {
+        return generate(subject, ttlSeconds);
+    }
+
+    @Override
+    public String generate(TokenSubject subject, long validitySeconds) {
         try {
             long now = clock.instant().getEpochSecond();
 
@@ -93,7 +98,7 @@ public class Ed25519JwtTokenService implements TokenService {
             claims.put("groups", subject.groups());
             claims.put("iat", now);
             claims.put("nbf", now);
-            claims.put("exp", now + ttlSeconds);
+            claims.put("exp", now + validitySeconds);
             claims.put("jti", UUID.randomUUID().toString());
 
             String encodedHeader = base64Url(json(header));

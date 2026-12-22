@@ -22,7 +22,6 @@
         <surefire-plugin.version>3.5.4</surefire-plugin.version>
         <jacoco-plugin.version>0.8.16</jacoco-plugin.version>
         <aws-sdk.version>2.61.4</aws-sdk.version>
-        <bcrypt.version>0.10.2</bcrypt.version>
         <coverage.minimum>0.80</coverage.minimum>
     </properties>
 
@@ -54,11 +53,6 @@
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-jackson</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.postgresql</groupId>
-            <artifactId>postgresql</artifactId>
         </dependency>
 
         <!-- RN-064: contador de tentativas (DynamoDB); RN-062/063: segredos (Secrets Manager). -->
@@ -95,13 +89,6 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>url-connection-client</artifactId>
-        </dependency>
-
-        <!-- RN-063: verificação do hash bcrypt da senha da equipe. -->
-        <dependency>
-            <groupId>at.favre.lib</groupId>
-            <artifactId>bcrypt</artifactId>
-            <version>${bcrypt.version}</version>
         </dependency>
 
         <dependency>

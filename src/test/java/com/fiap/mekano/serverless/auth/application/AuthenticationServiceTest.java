@@ -44,20 +44,20 @@ class AuthenticationServiceTest {
         when(tokenService.expiresInSeconds()).thenReturn(900L);
     }
 
-    private AuthenticationService service(String statuses) {
-        return new AuthenticationService(cpfValidator, repository, tokenService, limiter, statuses);
+    private AuthenticationService service() {
+        return new AuthenticationService(cpfValidator, repository, tokenService, limiter);
     }
 
-    private Customer customer(String status, List<String> roles) {
-        return new Customer(UUID.randomUUID(), CPF, "Cliente Teste", status, roles);
+    private Customer customer(boolean active, String profile) {
+        return new Customer(UUID.randomUUID(), "Cliente Teste", active, profile);
     }
 
     @Test
     void shouldAuthenticateActiveCustomerAndEmitClienteGroup() {
-        Customer customer = customer("ATIVO", List.of("cliente"));
+        Customer customer = customer(true, "cliente");
         when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer));
 
-        var result = service("ATIVO,ACTIVE").authenticate("529.982.247-25", "10.0.0.1");
+        var result = service().authenticate("529.982.247-25", "10.0.0.1");
 
         assertEquals("jwt-token", result.accessToken());
         assertEquals(900L, result.expiresIn());
@@ -75,18 +75,11 @@ class AuthenticationServiceTest {
     }
 
     @Test
-    void shouldAcceptEnglishActiveStatusCaseInsensitive() {
-        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer(" active ", List.of("cliente"))));
-
-        assertEquals("jwt-token", service("ATIVO,ACTIVE").authenticate(CPF, null).accessToken());
-    }
-
-    @Test
     void shouldReturnGenericErrorAndCountAttemptForUnknownCustomer() {
         when(repository.findByCpf(CPF)).thenReturn(Optional.empty());
 
         assertThrows(AuthenticationFailedException.class,
-                () -> service("ATIVO").authenticate(CPF, "10.0.0.1"));
+                () -> service().authenticate(CPF, "10.0.0.1"));
 
         verify(limiter).recordFailure(AttemptScope.cpf(CPF, "10.0.0.1"));
         verify(limiter, never()).recordSuccess(any());
@@ -95,33 +88,33 @@ class AuthenticationServiceTest {
 
     @Test
     void shouldReturnGenericErrorAndCountAttemptForInactiveCustomer() {
-        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer("INATIVO", List.of("cliente"))));
+        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer(false, "cliente")));
 
         assertThrows(AuthenticationFailedException.class,
-                () -> service("ATIVO").authenticate(CPF, "10.0.0.1"));
+                () -> service().authenticate(CPF, "10.0.0.1"));
 
         verify(limiter).recordFailure(AttemptScope.cpf(CPF, "10.0.0.1"));
     }
 
     @Test
-    void shouldTreatNullStatusAsInactive() {
-        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer(null, List.of("cliente"))));
+    void shouldRefuseMissingProfile() {
+        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer(true, null)));
 
-        assertThrows(AuthenticationFailedException.class, () -> service("ATIVO").authenticate(CPF, null));
+        assertThrows(AuthenticationFailedException.class, () -> service().authenticate(CPF, null));
     }
 
     @Test
     void shouldNeverIssueTokenForProfileOtherThanCliente() {
-        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer("ATIVO", List.of("administrador"))));
+        when(repository.findByCpf(CPF)).thenReturn(Optional.of(customer(true, "administrador")));
 
-        assertThrows(AuthenticationFailedException.class, () -> service("ATIVO").authenticate(CPF, null));
+        assertThrows(AuthenticationFailedException.class, () -> service().authenticate(CPF, null));
         verifyNoInteractions(tokenService);
     }
 
     @Test
     void shouldNotCountFormatErrors() {
-        assertThrows(InvalidCpfException.class, () -> service("ATIVO").authenticate(null, "10.0.0.1"));
-        assertThrows(InvalidCpfException.class, () -> service("ATIVO").authenticate("123", "10.0.0.1"));
+        assertThrows(InvalidCpfException.class, () -> service().authenticate(null, "10.0.0.1"));
+        assertThrows(InvalidCpfException.class, () -> service().authenticate("123", "10.0.0.1"));
 
         verifyNoInteractions(limiter, repository);
     }
@@ -130,7 +123,7 @@ class AuthenticationServiceTest {
     void shouldRefuseBlockedCpfWithoutQueryingRegistry() {
         doThrow(new TooManyAttemptsException(900)).when(limiter).assertNotBlocked(any());
 
-        assertThrows(TooManyAttemptsException.class, () -> service("ATIVO").authenticate(CPF, "10.0.0.1"));
+        assertThrows(TooManyAttemptsException.class, () -> service().authenticate(CPF, "10.0.0.1"));
 
         verifyNoInteractions(repository, tokenService);
     }

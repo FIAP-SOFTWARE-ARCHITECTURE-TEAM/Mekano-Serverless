@@ -1,6 +1,5 @@
 package com.fiap.mekano.serverless.auth.infrastructure.security;
 
-import at.favre.lib.crypto.bcrypt.BCrypt;
 import com.fiap.mekano.serverless.auth.domain.port.SecretReader;
 import org.junit.jupiter.api.Test;
 
@@ -11,37 +10,12 @@ import java.util.HexFormat;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class SecurityTest {
-
-    private final BcryptPasswordVerifier verifier = new BcryptPasswordVerifier();
-
-    @Test
-    void bcryptAcceptsCorrectPasswordAndRejectsWrongOne() {
-        String hash = BCrypt.withDefaults().hashToString(6, "senha-correta".toCharArray());
-
-        assertTrue(verifier.matches("senha-correta", hash));
-        assertFalse(verifier.matches("senha-errada", hash));
-    }
-
-    @Test
-    void bcryptRejectsMissingOrMalformedHashWithoutThrowing() {
-        assertFalse(verifier.matches("x", null));
-        assertFalse(verifier.matches("x", " "));
-        assertFalse(verifier.matches("x", "texto-em-claro"));
-    }
-
-    @Test
-    void spendVerificationTimeNeverThrows() {
-        assertDoesNotThrow(() -> verifier.spendVerificationTime("qualquer"));
-    }
 
     @Test
     void hmacMatchesHmacSha256OfTheSecretFromSecretsManager() throws Exception {

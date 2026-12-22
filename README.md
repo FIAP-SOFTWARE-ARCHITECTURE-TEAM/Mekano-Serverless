@@ -9,7 +9,7 @@ Features atendidas: RN-062 (login do cliente por CPF), RN-063 (tokens de equipe 
 - Java 17
 - Quarkus 3.40.1.1
 - AWS Lambda (HTTP API gateway, payload 2.0)
-- PostgreSQL JDBC (somente leitura, banco do Registry)
+- API interna do Registry por HTTP (`java.net.http`); sem acesso a banco
 - DynamoDB (contador de tentativas) e Secrets Manager (segredos)
 - JWT Ed25519 / EdDSA
 - Maven + JaCoCo
@@ -32,7 +32,8 @@ Resposta 200 (as três rotas): `{"access_token": "<jwt>", "token_type": "Bearer"
 | 400 | `{"error": "CPF_REQUIRED" \| "CPF_INVALID" \| "USUARIO_REQUIRED" \| "SENHA_REQUIRED" \| "IDENTIFICADOR_REQUIRED" \| "SEGREDO_REQUIRED" \| "INVALID_JSON", "request_id": "..."}` | Erro de formato. **Não conta como tentativa.** |
 | 401 | `{"error": "AUTHENTICATION_FAILED", "request_id": "..."}` | Mesma resposta para CPF inexistente e cliente inativo; usuário inexistente, inativo e senha errada; identificador desconhecido e segredo errado. |
 | 429 | `{"error": "TOO_MANY_ATTEMPTS", "retry_after_seconds": <n>, "request_id": "..."}` + `Retry-After` *(proposto, ERR-079)* | Bloqueio ativo. Vale mesmo com a credencial correta. |
-| 500 | `{"error": "INTERNAL_ERROR", "request_id": "..."}` | Falha de configuração, banco, Secrets Manager ou DynamoDB (falha fechada: nunca libera login sem o contador). |
+| 500 | `{"error": "INTERNAL_ERROR", "request_id": "..."}` | Falha de configuração, Secrets Manager ou DynamoDB (falha fechada: nunca libera login sem o contador). |
+| 503 | `{"error": "SERVICE_UNAVAILABLE", "request_id": "..."}` | Registry indisponível, lento ou com resposta inesperada (ADR-025). Login de cliente e de equipe; **não conta como tentativa**. |
 
 Toda resposta traz `cache-control: no-store`. CPF, usuário, senha, segredo, token e chave nunca vão para log.
 
@@ -49,13 +50,13 @@ API Gateway HTTP API (infra/terraform/gateway.tf)
 Lambda Auth (AuthLambda)
    |
    +--> LoginAttemptLimiter ----> DynamoDB  login_tentativas (HMAC das chaves)
-   |         (consulta o bloqueio ANTES de ler o Registry ou segredos)
-   +--> Registry (PostgreSQL, somente leitura): clientes, usuarios_equipe
-   +--> Secrets Manager: chave JWT, credencial do banco, HMAC, segredos de serviço
+   |         (consulta o bloqueio ANTES de chamar o Registry ou ler segredos)
+   +--> Registry, rotas internas (token service:auth), via NLB interno da VPC
+   +--> Secrets Manager: chave JWT, HMAC, segredos de serviço
    +--> JWT Ed25519
 ```
 
-Camadas: `domain` (portas e registros), `application` (serviços de login e limitador), `infrastructure` (JDBC, DynamoDB, Secrets Manager, JWT, bcrypt), `entrypoint` (handler da Lambda).
+Camadas: `domain` (portas e registros), `application` (serviços de login e limitador), `infrastructure` (cliente HTTP do Registry, DynamoDB, Secrets Manager, JWT), `entrypoint` (handler da Lambda).
 
 ## JWT (SECURITY §1.1 e §1.2)
 
@@ -79,23 +80,18 @@ Tabela DynamoDB `<projeto>-<ambiente>-login_tentativas` (`CHAVE`, `TENTATIVAS`, 
 
 Parâmetros: `LOGIN_MAX_ATTEMPTS` (5) e `LOGIN_LOCK_MINUTES` (15).
 
-## Banco do Registry (somente leitura)
+## Consulta ao Registry (CR-011, ADR-025)
 
-Leitura direta, sem view:
+A função **não acessa o banco do Registry**. Ela assina para si um token `service:auth` (60 s, mesma chave e mesmo emissor) e chama:
 
-```sql
-SELECT uuid, cpf, nome,
-       CASE WHEN is_active AND deleted_at IS NULL THEN 'ATIVO' ELSE 'INATIVO' END AS status,
-       perfis
-FROM clientes WHERE cpf = ?;
+| Rota | Corpo | Resposta usada |
+|---|---|---|
+| `POST <REGISTRY_API_URL>/internal/auth/clientes/consulta` | `{"cpf": "..."}` | 200 `{uuid, nome, ativo, perfil}`; 404 sem cadastro |
+| `POST <REGISTRY_API_URL>/internal/auth/equipe/verificacao` | `{"usuario": "...", "senha": "..."}` | 200 `{uuid, nome, perfil}`; 401 credencial inválida |
 
-SELECT uuid, usuario, nome, senha_hash, perfil
-FROM usuarios_equipe WHERE usuario = ? AND is_active AND deleted_at IS NULL;
-```
+O 404 e o 401 só valem como resposta de negócio com o cabeçalho `X-Mekano-Auth-Result` (`not-found`, `invalid-credentials`). Sem ele (token recusado, URL errada), e em qualquer outro status, erro de rede ou tempo esgotado, o login responde **503** e a tentativa não conta. A senha da equipe é conferida no Registry; o hash não sai dele. O identificador `auth` é reservado e não obtém token pela rota de serviço.
 
-Dependem de tasks do Registry: coluna `clientes.perfis` (RN-062-7) e tabela `usuarios_equipe` com seed do primeiro administrador (RN-063-6). A senha da equipe é conferida contra um hash **bcrypt** (interpretação: o algoritmo ainda é "a definir" na task do Registry; precisa ser o mesmo do `POST /usuarios-equipe`). Conexão com `sslmode=require` (`DB_SSL_MODE`).
-
-O arquivo `sql/auth_customer_view.example.sql` é o contrato antigo (view do monólito) e não é mais usado.
+Tempos limite: `REGISTRY_CONNECT_TIMEOUT_MS` (2000) e `REGISTRY_TIMEOUT_MS` (5000).
 
 ## Segredos (Secrets Manager)
 
@@ -105,23 +101,33 @@ O Terraform cria só os contêineres (`infra/terraform/secrets.tf`); os **valore
 |---|---|
 | `mekano/<env>/auth/jwt-private-key` | Chave privada Ed25519 (PEM PKCS8, texto ou Base64) |
 | `mekano/<env>/auth/jwt-public-key` | Chave pública correspondente, lida pelos 5 serviços (RN-063-4) |
-| `mekano/<env>/auth/registry-db-readonly` | JSON `{"username": "...", "password": "..."}` somente leitura |
 | `mekano/<env>/auth/login-hmac` | Segredo do HMAC das chaves de tentativas |
 | `mekano/<env>/auth/servico/<nome>` | Segredo de cada serviço: `execution`, `registry`, `billing`, `os`, `supplies-purchase`, `estoque` |
 
-Exemplo (executado pelo operador, nunca versionado):
+O par de chaves JWT é gerado e gravado nos dois segredos por `scripts/generate-keys.ps1 -Environment <env>` (depois do primeiro apply). Os demais, pelo operador, nunca versionados:
 
 ```bash
-aws secretsmanager put-secret-value --secret-id mekano/dev/auth/jwt-private-key --secret-string file://.keys/private.pem
+aws secretsmanager put-secret-value --secret-id mekano/dev/auth/login-hmac --secret-string file://.keys/login-hmac.txt
 ```
 
-Alternativa só para ambiente local (não usada no deploy): `DB_USERNAME`, `DB_PASSWORD` e `JWT_PRIVATE_KEY_B64`.
+Alternativa só para ambiente local (não usada no deploy): `JWT_PRIVATE_KEY_B64`.
 
 ## Configuração de runtime
 
-Definida no Terraform (`main.tf`), somente valores não sensíveis: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_SSL_MODE`, `DB_CREDENTIALS_SECRET_ID`, `JWT_PRIVATE_KEY_SECRET_ID`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_TTL_SECONDS`, `JWT_KEY_ID`, `ACTIVE_STATUSES`, `SERVICE_NAMES`, `SERVICE_SECRET_PREFIX`, `LOGIN_ATTEMPTS_TABLE`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES`, `LOGIN_HMAC_SECRET_ID`.
+Definida no Terraform (`main.tf`), somente valores não sensíveis: `REGISTRY_API_URL`, `JWT_PRIVATE_KEY_SECRET_ID`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_TTL_SECONDS`, `JWT_KEY_ID`, `SERVICE_NAMES`, `SERVICE_SECRET_PREFIX`, `LOGIN_ATTEMPTS_TABLE`, `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCK_MINUTES`, `LOGIN_HMAC_SECRET_ID`.
 
-Variáveis do GitHub Actions: `AWS_REGION`, `DB_NAME` (banco do Registry, padrão `mekano_registry`) e `REGISTRY_DB_IDENTIFIER` (padrão `mekano-registry-service-prod-db`). Variável Terraform `registry_db_identifier`: **obrigatória**, sem padrão; ambiente único (ADR-023), sem filtro de ambiente.
+Variáveis do GitHub Actions: `AWS_REGION` e `REGISTRY_API_URL` (**obrigatória** no deploy, `http://<hostname>/api/v4`; variável Terraform `registry_api_url`).
+
+### REGISTRY_API_URL e ordem de deploy
+
+O Registry expõe para a função o NLB interno do Service `mekano-registry-internal`; o CD dele mostra o valor no resumo do workflow. Como o CD do Registry precisa da chave pública criada por este repositório, o primeiro ciclo é:
+
+1. deploy deste repositório com um valor provisório (ex.: `http://registry.invalid/api/v4`; o login de serviço funciona, o de cliente e equipe responde 503);
+2. gravar os segredos (`generate-keys.ps1`, HMAC e segredos de serviço);
+3. CD do Registry;
+4. atualizar `REGISTRY_API_URL` com o hostname mostrado e repetir o deploy.
+
+A chamada é HTTP dentro da VPC (sem TLS): o NLB é interno e o token é obrigatório.
 
 ## Rede
 
@@ -135,13 +141,13 @@ mvn clean verify
 
 `verify` roda os testes unitários e o gate do JaCoCo (**mínimo de 80% de linhas**, `coverage.minimum` no `pom.xml`; o build falha abaixo disso). Relatório em `target/site/jacoco/index.html`. O artefato da Lambda é `target/function.zip`.
 
-Cobertura medida em 20/12/2026: **98,4% das linhas** (568 de 577), 98,7% das instruções; 100 testes.
+Cobertura medida em 22/12/2026: **98,6% das linhas** (545 de 553); 97 testes.
 
 ## Terraform
 
 O Serverless cria: Lambda, IAM runtime role e política mínima, Security Group, CloudWatch Log Group e filtro de métrica, tabela DynamoDB `login_tentativas`, contêineres do Secrets Manager e o HTTP API do login (rotas, integração, stage e permissão).
 
-Não cria: VPC, RDS, VPC Peering, VPC endpoints.
+Não cria: VPC, RDS, VPC Peering. Os VPC endpoints do DynamoDB e do Secrets Manager são criados aqui (`network.tf`).
 
 ## CI/CD
 
@@ -153,4 +159,4 @@ O workflow invoca a Lambda com CPF inválido e espera HTTP 400 (não depende de 
 
 ## Interpretações a confirmar
 
-Rotas `/auth/token/equipe` e `/auth/token/servico`; campos `usuario`, `senha`, `identificador`, `segredo`; claims de equipe e serviço; `429` com `Retry-After` (alternativa: manter `401`); DynamoDB `login_tentativas` com HMAC; login de serviço limitado só por origem; bcrypt para `SENHA_HASH`; `sub` do serviço = `service:<nome>`; nomes dos segredos; `sslmode=require`.
+Cabeçalho `X-Mekano-Auth-Result` e corpo `SERVICE_UNAVAILABLE` no 503; rotas `/auth/token/equipe` e `/auth/token/servico`; campos `usuario`, `senha`, `identificador`, `segredo`; claims de equipe e serviço; `429` com `Retry-After` (alternativa: manter `401`); DynamoDB `login_tentativas` com HMAC; login de serviço limitado só por origem; `sub` do serviço = `service:<nome>`; nomes dos segredos.

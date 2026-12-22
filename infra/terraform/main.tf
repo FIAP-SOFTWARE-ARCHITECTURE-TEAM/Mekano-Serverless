@@ -74,7 +74,6 @@ resource "aws_iam_role_policy" "auth_runtime" {
         Resource = concat(
           [
             aws_secretsmanager_secret.jwt_private_key.arn,
-            aws_secretsmanager_secret.registry_db_readonly.arn,
             aws_secretsmanager_secret.login_hmac.arn
           ],
           [for secret in aws_secretsmanager_secret.service : secret.arn]
@@ -86,9 +85,6 @@ resource "aws_iam_role_policy" "auth_runtime" {
 
 # ============================================================
 # Security Group da Lambda
-#
-# A regra de entrada do RDS pertence ao repositório Database.
-# O Serverless não altera Security Group criado por outro state.
 # ============================================================
 
 resource "aws_security_group" "auth_lambda" {
@@ -111,10 +107,10 @@ resource "aws_security_group" "auth_lambda" {
 # ============================================================
 # Lambda
 #
-# O environment leva só configuração NÃO sensível: host do banco e NOMES dos
-# segredos. Credencial do banco, chave privada do JWT, segredo do HMAC e
-# segredos de serviço ficam no Secrets Manager (secrets.tf) e a função os lê
-# em runtime (RN-062-4).
+# O environment leva só configuração NÃO sensível: URL interna do Registry e NOMES
+# dos segredos. Chave privada do JWT, segredo do HMAC e segredos de serviço ficam
+# no Secrets Manager (secrets.tf) e a função os lê em runtime (RN-062-4).
+# O login não acessa banco: consulta o Registry por API (ADR-025, CR-011).
 # ============================================================
 
 resource "aws_lambda_function" "auth" {
@@ -137,17 +133,12 @@ resource "aws_lambda_function" "auth" {
 
   environment {
     variables = {
-      DB_HOST                   = data.aws_db_instance.registry.address
-      DB_PORT                   = "5432"
-      DB_NAME                   = var.registry_db_name
-      DB_SSL_MODE               = "require"
-      DB_CREDENTIALS_SECRET_ID  = aws_secretsmanager_secret.registry_db_readonly.name
+      REGISTRY_API_URL          = var.registry_api_url
       JWT_PRIVATE_KEY_SECRET_ID = aws_secretsmanager_secret.jwt_private_key.name
       JWT_ISSUER                = "mekano-api"
       JWT_AUDIENCE              = "mekano-api"
       JWT_TTL_SECONDS           = "900"
       JWT_KEY_ID                = "mekano-ed25519-01"
-      ACTIVE_STATUSES           = "ATIVO,ACTIVE"
       SERVICE_NAMES             = join(",", var.service_names)
       SERVICE_SECRET_PREFIX     = "${local.secret_prefix}/servico/"
       LOGIN_ATTEMPTS_TABLE      = aws_dynamodb_table.login_tentativas.name

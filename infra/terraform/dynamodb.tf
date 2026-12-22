@@ -1,8 +1,8 @@
 # ============================================================
 # Tentativas de login (RN-064-1; DATA_MODEL §2.6, proposto)
 #
-# A tabela e da funcao de login e NAO fica no Registry (a credencial dele
-# e somente leitura, ADR-012). Chaves e nomes propostos pela spec.
+# A tabela e da funcao de login e NAO fica no Registry (cada servico tem o
+# proprio banco). Chaves e nomes propostos pela spec.
 # ============================================================
 
 resource "aws_dynamodb_table" "login_tentativas" {

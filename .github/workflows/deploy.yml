@@ -120,15 +120,22 @@ jobs:
       ENVIRONMENT: dev
       TF_VAR_environment: dev
 
-      # Configuração não sensível. Credencial do banco, chave privada do JWT,
-      # segredo do HMAC e segredos de serviço ficam no Secrets Manager
-      # (provisionado em infra/terraform/secrets.tf, valores gravados fora do
-      # repositório); nada disso passa por GitHub Secrets nem pela configuração
-      # da Lambda (RN-062-4).
-      TF_VAR_registry_db_name: ${{ vars.DB_NAME || 'mekano_registry' }}
-      TF_VAR_registry_db_identifier: ${{ vars.REGISTRY_DB_IDENTIFIER || 'mekano-registry-service-prod-db' }}
+      # Configuração não sensível. Chave privada do JWT, segredo do HMAC e segredos
+      # de serviço ficam no Secrets Manager (infra/terraform/secrets.tf, valores
+      # gravados fora do repositório); nada disso passa por GitHub Secrets nem pela
+      # configuração da Lambda (RN-062-4).
+      # URL interna do Registry (ADR-025): variável do repositório no GitHub.
+      TF_VAR_registry_api_url: ${{ vars.REGISTRY_API_URL }}
 
     steps:
+      - name: Validate REGISTRY_API_URL
+        shell: bash
+        run: |
+          if ! [[ "$TF_VAR_registry_api_url" =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?/api/v4/?$ ]]; then
+            echo "::error::Defina a variável REGISTRY_API_URL (http(s)://<host>/api/v4). O CD do Registry mostra o valor no resumo."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
@@ -164,21 +171,7 @@ jobs:
             --output text)"
 
           test -n "$VPC_ID" && test "$VPC_ID" != "None"
-
-          DB_VPC_ID="$(aws rds describe-db-instances \
-            --db-instance-identifier "$TF_VAR_registry_db_identifier" \
-            --query 'DBInstances[0].DBSubnetGroup.VpcId' \
-            --output text)"
-
-          test -n "$DB_VPC_ID" && test "$DB_VPC_ID" != "None"
-
           echo "Application VPC: $VPC_ID"
-          echo "Database VPC:    $DB_VPC_ID"
-
-          if [ "$VPC_ID" != "$DB_VPC_ID" ]; then
-            echo "ERRO: Lambda/EKS e RDS precisam estar na mesma VPC."
-            exit 1
-          fi
 
       - uses: hashicorp/setup-terraform@v4
         with:
@@ -263,6 +256,8 @@ jobs:
     env:
       ENVIRONMENT: dev
       TF_VAR_environment: dev
+      # O destroy não usa a URL; a variável só precisa de um valor válido.
+      TF_VAR_registry_api_url: http://unused.invalid/api/v4
 
     steps:
       - uses: actions/checkout@v7

@@ -24,11 +24,6 @@ output "mekano_private_subnet_ids" {
   value       = data.aws_subnets.private.ids
 }
 
-output "mekano_rds_address" {
-  description = "Endpoint do RDS no mesmo ambiente."
-  value       = data.aws_db_instance.registry.address
-}
-
 output "auth_api_endpoint" {
   description = "URL base do gateway publico do login (rotas POST /auth/token, /auth/token/equipe e /auth/token/servico)."
   value       = aws_apigatewayv2_api.auth.api_endpoint
@@ -50,7 +45,6 @@ output "auth_secret_names" {
     [
       aws_secretsmanager_secret.jwt_private_key.name,
       aws_secretsmanager_secret.jwt_public_key.name,
-      aws_secretsmanager_secret.registry_db_readonly.name,
       aws_secretsmanager_secret.login_hmac.name
     ],
     [for secret in aws_secretsmanager_secret.service : secret.name]

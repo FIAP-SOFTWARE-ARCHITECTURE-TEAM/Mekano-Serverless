@@ -30,21 +30,25 @@ variable "vpc_name" {
   description = "Tag Name da VPC compartilhada (ADR-021, CR-009). Ambiente único (ADR-023): sem filtro de ambiente."
 }
 
-variable "registry_db_identifier" {
+variable "registry_api_url" {
   type        = string
-  description = "Identificador do RDS do Registry (RN-062-3), obrigatório e sem padrão. O Registry cria mekano-registry-service-prod-db."
-}
+  description = "URL interna do Registry até /api/v4 (ADR-025): o NLB interno do Service mekano-registry-internal, mostrado no resumo do CD do Registry. Obrigatória e sem padrão."
 
-variable "registry_db_name" {
-  type        = string
-  default     = "mekano_registry"
-  description = "Nome do banco do Registry lido pela função de login."
+  validation {
+    condition     = can(regex("^https?://[^/[:space:]]+(/[^[:space:]]*)?/api/v4/?$", var.registry_api_url))
+    error_message = "registry_api_url deve ser http(s)://<host>/api/v4."
+  }
 }
 
 variable "service_names" {
   type        = list(string)
   default     = ["execution", "registry", "billing", "os", "supplies-purchase", "estoque"]
   description = "Serviços que podem pedir token de serviço (RN-063-3). Um segredo no Secrets Manager por serviço."
+
+  validation {
+    condition     = !contains(var.service_names, "auth")
+    error_message = "auth é o perfil interno da própria função (ADR-025) e não pode ser um serviço."
+  }
 }
 
 variable "login_max_attempts" {

@@ -11,6 +11,7 @@ import com.fiap.mekano.serverless.auth.application.TeamAuthenticationService;
 import com.fiap.mekano.serverless.auth.domain.AuthenticationResult;
 import com.fiap.mekano.serverless.auth.domain.exception.AuthenticationFailedException;
 import com.fiap.mekano.serverless.auth.domain.exception.InvalidRequestException;
+import com.fiap.mekano.serverless.auth.domain.exception.RegistryUnavailableException;
 import com.fiap.mekano.serverless.auth.domain.exception.TooManyAttemptsException;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -105,12 +106,18 @@ public class AuthLambda implements RequestHandler<Map<String, Object>, Map<Strin
                     )
             );
 
+        } catch (RegistryUnavailableException exception) {
+            // A mensagem é só o status ou o tipo do erro (sem dado pessoal).
+            LOG.errorf("Registry unavailable. route=%s requestId=%s reason=%s",
+                    route, requestId, exception.getMessage());
+            return error(503, "SERVICE_UNAVAILABLE", requestId);
+
         } catch (JsonProcessingException exception) {
             return error(400, "INVALID_JSON", requestId);
 
         } catch (Exception exception) {
             // Nunca logar CPF, usuário, senha, segredo, JWT ou chave privada, nem
-            // mensagem/stack da exceção (pode trazer host ou usuário do banco).
+            // mensagem/stack da exceção (pode trazer dado sensível).
             // Só a classe e o requestId, para correlação.
             LOG.errorf(
                     "Unexpected authentication error. route=%s requestId=%s exception=%s",

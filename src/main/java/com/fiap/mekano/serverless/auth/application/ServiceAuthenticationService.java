@@ -31,6 +31,9 @@ public class ServiceAuthenticationService {
 
     static final String PREFIX = "service:";
 
+    /** Perfil interno da própria função (ADR-025): nunca é emitido por este login. */
+    static final String RESERVED = "auth";
+
     private final ServiceSecretStore secretStore;
     private final TokenService tokenService;
     private final LoginAttemptLimiter limiter;
@@ -50,6 +53,7 @@ public class ServiceAuthenticationService {
                 .map(String::trim)
                 .filter(value -> !value.isBlank())
                 .map(value -> value.toLowerCase(Locale.ROOT))
+                .filter(value -> !RESERVED.equals(value))
                 .collect(Collectors.toUnmodifiableSet());
     }
 

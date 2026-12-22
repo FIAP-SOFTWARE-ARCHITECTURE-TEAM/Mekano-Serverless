@@ -114,6 +114,15 @@ class Ed25519JwtTokenServiceTest {
     }
 
     @Test
+    void shouldHonorShortValidityOfTheInternalToken() throws Exception {
+        String jwt = service().generate(new TokenSubject("service:auth", null, List.of("service:auth")), 60);
+
+        assertSignatureValid(jwt);
+        assertEquals(NOW.getEpochSecond() + 60, part(jwt, 1).get("exp").asLong());
+        assertEquals("service:auth", part(jwt, 1).get("groups").get(0).asText());
+    }
+
+    @Test
     void shouldGenerateUniqueJti() throws Exception {
         var subject = new TokenSubject("a", "b", List.of("cliente"));
         var service = service();

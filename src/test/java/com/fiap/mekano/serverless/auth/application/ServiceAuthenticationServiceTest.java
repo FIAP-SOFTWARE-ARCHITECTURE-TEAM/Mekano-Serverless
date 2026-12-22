@@ -87,6 +87,15 @@ class ServiceAuthenticationServiceTest {
     }
 
     @Test
+    void shouldNeverIssueTheInternalAuthProfileEvenIfConfigured() {
+        var configured = new ServiceAuthenticationService(store, tokenService, limiter, "auth,execution");
+        when(store.findSecret("auth")).thenReturn(Optional.of("x"));
+
+        assertThrows(AuthenticationFailedException.class, () -> configured.authenticate("service:auth", "x", null));
+        verifyNoInteractions(tokenService);
+    }
+
+    @Test
     void shouldFailWhenSecretIsMissingOrEmptyInSecretsManager() {
         when(store.findSecret("os")).thenReturn(Optional.empty());
         when(store.findSecret("estoque")).thenReturn(Optional.of(""));

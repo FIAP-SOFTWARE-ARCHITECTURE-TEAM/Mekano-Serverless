@@ -9,13 +9,8 @@ import com.fiap.mekano.serverless.auth.domain.port.CustomerRepository;
 import com.fiap.mekano.serverless.auth.domain.port.TokenService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /** Login do cliente por CPF (RN-062) com limite de tentativas (RN-064-4). */
 @ApplicationScoped
@@ -28,21 +23,18 @@ public class AuthenticationService {
     private final CustomerRepository customerRepository;
     private final TokenService tokenService;
     private final LoginAttemptLimiter limiter;
-    private final Set<String> activeStatuses;
 
     @Inject
     public AuthenticationService(
             CpfValidator cpfValidator,
             CustomerRepository customerRepository,
             TokenService tokenService,
-            LoginAttemptLimiter limiter,
-            @ConfigProperty(name = "mekano.auth.active-statuses") String activeStatuses
+            LoginAttemptLimiter limiter
     ) {
         this.cpfValidator = cpfValidator;
         this.customerRepository = customerRepository;
         this.tokenService = tokenService;
         this.limiter = limiter;
-        this.activeStatuses = parseStatuses(activeStatuses);
     }
 
     public AuthenticationResult authenticate(String rawCpf, String origin) {
@@ -76,27 +68,15 @@ public class AuthenticationService {
         Customer customer = customerRepository.findByCpf(cpf)
                 .orElseThrow(AuthenticationFailedException::new);
 
-        String normalizedStatus = customer.status() == null
-                ? ""
-                : customer.status().trim().toUpperCase(Locale.ROOT);
-
-        if (!activeStatuses.contains(normalizedStatus)) {
+        if (!customer.active()) {
             throw new AuthenticationFailedException();
         }
 
         // O Registry só admite "cliente" (CHECK); qualquer outro valor nunca vira token.
-        if (!CUSTOMER_GROUPS.equals(customer.roles())) {
+        if (customer.profile() == null || !CUSTOMER_GROUPS.contains(customer.profile())) {
             throw new AuthenticationFailedException();
         }
 
         return customer;
-    }
-
-    private Set<String> parseStatuses(String statuses) {
-        return Arrays.stream(statuses.split(","))
-                .map(String::trim)
-                .filter(value -> !value.isBlank())
-                .map(value -> value.toUpperCase(Locale.ROOT))
-                .collect(Collectors.toUnmodifiableSet());
     }
 }
