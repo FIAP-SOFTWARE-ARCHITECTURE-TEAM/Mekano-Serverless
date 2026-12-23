@@ -1,0 +1,17 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /auth/token/servico",
+  "rawPath": "/auth/token/servico",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "requestContext": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/token/servico",
+      "sourceIp": "203.0.113.10"
+    }
+  },
+  "body": "{\"identificador\":\"exemplo\"}",
+  "isBase64Encoded": false
+}

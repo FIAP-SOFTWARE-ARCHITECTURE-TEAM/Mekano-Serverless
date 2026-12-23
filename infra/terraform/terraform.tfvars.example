@@ -2,5 +2,8 @@ aws_region   = "us-east-1"
 project_name = "mekano"
 environment  = "dev"
 
-# A VPC, subnets privadas e RDS são descobertos via data sources por tags.
-# Não definir secrets aqui. DB_USERNAME/DB_PASSWORD/JWT_PRIVATE_KEY devem vir do GitHub Actions.
+# Obrigatório: URL interna do Registry (NLB do Service mekano-registry-internal).
+registry_api_url = "http://<hostname-do-nlb-interno>/api/v4"
+
+# A VPC (Name=mekano-vpc), as sub-redes privadas (kubernetes.io/role/internal-elb=1) são descobertas via data sources.
+# Não definir secrets aqui: valores sensíveis ficam no Secrets Manager, fora do repositório.

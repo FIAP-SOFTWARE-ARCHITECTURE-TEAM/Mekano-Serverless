@@ -24,7 +24,37 @@ output "mekano_private_subnet_ids" {
   value       = data.aws_subnets.private.ids
 }
 
-output "mekano_rds_address" {
-  description = "Endpoint do RDS no mesmo ambiente."
-  value       = data.aws_db_instance.mekano.address
+output "auth_api_endpoint" {
+  description = "URL base do gateway publico do login (rotas POST /auth/token, /auth/token/equipe e /auth/token/servico)."
+  value       = aws_apigatewayv2_api.auth.api_endpoint
+}
+
+output "login_attempts_table_name" {
+  description = "Tabela DynamoDB do contador de tentativas de login."
+  value       = aws_dynamodb_table.login_tentativas.name
+}
+
+output "jwt_public_key_secret_name" {
+  description = "Segredo (Secrets Manager) onde fica a chave publica JWT lida pelos servicos (RN-063-4)."
+  value       = aws_secretsmanager_secret.jwt_public_key.name
+}
+
+output "auth_secret_names" {
+  description = "Nomes dos segredos (sem valores) que o operador deve preencher fora do repositorio."
+  value = concat(
+    [
+      aws_secretsmanager_secret.jwt_private_key.name,
+      aws_secretsmanager_secret.jwt_public_key.name,
+      aws_secretsmanager_secret.login_hmac.name
+    ],
+    [for secret in aws_secretsmanager_secret.service : secret.name]
+  )
+}
+
+output "vpc_endpoint_ids" {
+  description = "Endpoints de VPC da Lambda (DynamoDB gateway e Secrets Manager interface)."
+  value = {
+    dynamodb       = aws_vpc_endpoint.dynamodb.id
+    secretsmanager = aws_vpc_endpoint.secretsmanager.id
+  }
 }

@@ -1,9 +1,9 @@
-
 package com.fiap.mekano.serverless.auth.infrastructure.jwt;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fiap.mekano.serverless.auth.domain.Customer;
+import com.fiap.mekano.serverless.auth.domain.TokenSubject;
+import com.fiap.mekano.serverless.auth.domain.port.SecretReader;
 import com.fiap.mekano.serverless.auth.domain.port.TokenService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,17 +14,29 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.time.Instant;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Emite o JWT Ed25519 (SECURITY §1.1) de cliente, equipe e serviço, com a
+ * mesma chave e o mesmo emissor (RN-063-1). A chave privada vem do Secrets
+ * Manager (RN-062-4) ou, só em ambiente local, da variável JWT_PRIVATE_KEY_B64.
+ */
 @ApplicationScoped
 public class Ed25519JwtTokenService implements TokenService {
 
+    private static final String PEM_BEGIN = "-----BEGIN PRIVATE KEY-----";
+    private static final String PEM_END = "-----END PRIVATE KEY-----";
+
     private final ObjectMapper objectMapper;
-    private final String privateKeyBase64;
+    private final SecretReader secretReader;
+    private final Clock clock;
+    private final Optional<String> privateKeySecretId;
+    private final Optional<String> privateKeyBase64;
     private final String issuer;
     private final String audience;
     private final long ttlSeconds;
@@ -35,8 +47,12 @@ public class Ed25519JwtTokenService implements TokenService {
     @Inject
     public Ed25519JwtTokenService(
             ObjectMapper objectMapper,
+            SecretReader secretReader,
+            Clock clock,
+            @ConfigProperty(name = "mekano.auth.jwt-private-key-secret-id")
+            Optional<String> privateKeySecretId,
             @ConfigProperty(name = "mekano.auth.jwt-private-key-base64")
-            String privateKeyBase64,
+            Optional<String> privateKeyBase64,
             @ConfigProperty(name = "mekano.auth.jwt.issuer")
             String issuer,
             @ConfigProperty(name = "mekano.auth.jwt.audience")
@@ -47,6 +63,9 @@ public class Ed25519JwtTokenService implements TokenService {
             String keyId
     ) {
         this.objectMapper = objectMapper;
+        this.secretReader = secretReader;
+        this.clock = clock;
+        this.privateKeySecretId = privateKeySecretId;
         this.privateKeyBase64 = privateKeyBase64;
         this.issuer = issuer;
         this.audience = audience;
@@ -55,9 +74,14 @@ public class Ed25519JwtTokenService implements TokenService {
     }
 
     @Override
-    public String generate(Customer customer) {
+    public String generate(TokenSubject subject) {
+        return generate(subject, ttlSeconds);
+    }
+
+    @Override
+    public String generate(TokenSubject subject, long validitySeconds) {
         try {
-            long now = Instant.now().getEpochSecond();
+            long now = clock.instant().getEpochSecond();
 
             Map<String, Object> header = new LinkedHashMap<>();
             header.put("alg", "EdDSA");
@@ -67,12 +91,14 @@ public class Ed25519JwtTokenService implements TokenService {
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("iss", issuer);
             claims.put("aud", audience);
-            claims.put("sub", customer.id().toString());
-            claims.put("name", customer.name());
-            claims.put("groups", customer.roles());
+            claims.put("sub", subject.subject());
+            if (subject.name() != null) {
+                claims.put("name", subject.name());
+            }
+            claims.put("groups", subject.groups());
             claims.put("iat", now);
             claims.put("nbf", now);
-            claims.put("exp", now + ttlSeconds);
+            claims.put("exp", now + validitySeconds);
             claims.put("jti", UUID.randomUUID().toString());
 
             String encodedHeader = base64Url(json(header));
@@ -118,26 +144,36 @@ public class Ed25519JwtTokenService implements TokenService {
 
         synchronized (this) {
             if (cachedPrivateKey == null) {
-                cachedPrivateKey = loadPrivateKey(privateKeyBase64);
+                cachedPrivateKey = loadPrivateKey(encodedKey());
             }
             return cachedPrivateKey;
         }
     }
 
-    private PrivateKey loadPrivateKey(String encodedPem) {
-        if (encodedPem == null || encodedPem.isBlank()) {
-            throw new IllegalStateException("JWT_PRIVATE_KEY_B64 não configurada");
+    private String encodedKey() {
+        if (privateKeySecretId.isPresent() && !privateKeySecretId.get().isBlank()) {
+            return secretReader.find(privateKeySecretId.get())
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Chave privada do JWT ausente no Secrets Manager"));
+        }
+
+        return privateKeyBase64.orElse("");
+    }
+
+    /** Aceita o PEM PKCS8 puro ou o PEM em Base64 (formato de JWT_PRIVATE_KEY_B64). */
+    private PrivateKey loadPrivateKey(String encoded) {
+        if (encoded == null || encoded.isBlank()) {
+            throw new IllegalStateException("Chave privada do JWT não configurada");
         }
 
         try {
-            String pem = new String(
-                    Base64.getDecoder().decode(encodedPem),
-                    StandardCharsets.UTF_8
-            );
+            String pem = encoded.contains(PEM_BEGIN)
+                    ? encoded
+                    : new String(Base64.getDecoder().decode(encoded.trim()), StandardCharsets.UTF_8);
 
             String normalized = pem
-                    .replace("-----BEGIN PRIVATE KEY-----", "")
-                    .replace("-----END PRIVATE KEY-----", "")
+                    .replace(PEM_BEGIN, "")
+                    .replace(PEM_END, "")
                     .replaceAll("\\s", "");
 
             byte[] der = Base64.getDecoder().decode(normalized);
@@ -146,10 +182,7 @@ public class Ed25519JwtTokenService implements TokenService {
                     .generatePrivate(new PKCS8EncodedKeySpec(der));
 
         } catch (Exception exception) {
-            throw new IllegalStateException(
-                    "Chave privada Ed25519 inválida",
-                    exception
-            );
+            throw new IllegalStateException("Chave privada Ed25519 inválida");
         }
     }
 }

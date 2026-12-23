@@ -2,19 +2,14 @@
 # ============================================================
 # Infraestrutura compartilhada
 #
-# O Mekano-Serverless NÃO cria VPC, subnets ou RDS.
+# O Mekano-Serverless NÃO cria VPC nem subnets, e não acessa banco (ADR-025).
 # Ele usa a mesma VPC criada pelo Mekano-Infrastructure-K8s.
 # ============================================================
 
 data "aws_vpc" "mekano" {
   filter {
-    name   = "tag:Project"
-    values = [var.project_name]
-  }
-
-  filter {
-    name   = "tag:Environment"
-    values = [var.environment]
+    name   = "tag:Name"
+    values = [var.vpc_name]
   }
 
   filter {
@@ -35,7 +30,12 @@ data "aws_subnets" "private" {
   }
 }
 
-# O RDS deve estar na MESMA VPC compartilhada.
-data "aws_db_instance" "mekano" {
-  db_instance_identifier = "${var.project_name}-${var.environment}"
+# Route tables explícitas das sub-redes da Lambda (rotas do endpoint gateway do DynamoDB).
+data "aws_route_tables" "private" {
+  vpc_id = data.aws_vpc.mekano.id
+
+  filter {
+    name   = "association.subnet-id"
+    values = data.aws_subnets.private.ids
+  }
 }

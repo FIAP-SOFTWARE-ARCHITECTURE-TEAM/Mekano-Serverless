@@ -25,7 +25,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: mekano-auth-${{ github.ref }}
@@ -44,28 +43,59 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
           cache: maven
 
+      # Inclui o gate de cobertura do JaCoCo (mínimo de 80% de linhas, RN-052).
       - name: Maven verify
         run: mvn -B -ntp -U clean verify
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mekano-auth-coverage
+          path: target/site/jacoco
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Validate Lambda package
         run: |
           test -f target/function.zip
           ls -lh target/function.zip
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mekano-auth-function
           path: target/function.zip
           if-no-files-found: error
           retention-days: 7
+
+      # RN-053: falha o CI se o quality gate reprovar. Único caso de pulo em PR: fork (sem secrets).
+      # O plano Free só analisa a branch principal e PRs voltados para ela.
+      - name: SonarCloud (quality gate)
+        if: >
+          (github.event_name == 'pull_request' && github.base_ref == 'main'
+          && github.event.pull_request.head.repo.full_name == github.repository) ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::Secret SONAR_TOKEN ausente. Cadastre-o em Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+            -Dsonar.organization=fiap-software-architecture-team \
+            -Dsonar.projectKey=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.qualitygate.wait=true \
+            -Dsonar.coverage.jacoco.xmlReportPaths="$GITHUB_WORKSPACE/target/site/jacoco/jacoco.xml"
 
   terraform-validate:
     name: Terraform Validate
@@ -74,14 +104,14 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mekano-auth-function
           path: target
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.16.2"
           terraform_wrapper: false
@@ -99,6 +129,9 @@ jobs:
         run: terraform validate
 
   deploy:
+    permissions:
+      contents: read
+      id-token: write
     name: Deploy Lambda
     if: >
       github.event_name == 'workflow_dispatch' &&
@@ -112,34 +145,31 @@ jobs:
       ENVIRONMENT: dev
       TF_VAR_environment: dev
 
-      # Secrets do GitHub Actions.
-      DB_USERNAME: ${{ secrets.DB_USERNAME }}
-      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-      JWT_PRIVATE_KEY: ${{ secrets.JWT_PRIVATE_KEY }}
-
-      # Configurações não sensíveis.
-      DB_NAME: ${{ vars.DB_NAME || 'mekano' }}
-      JWT_ISSUER: ${{ vars.JWT_ISSUER || 'mekano-api' }}
-      JWT_AUDIENCE: ${{ vars.JWT_AUDIENCE || 'mekano-api' }}
+      # Configuração não sensível. Chave privada do JWT, segredo do HMAC e segredos
+      # de serviço ficam no Secrets Manager (infra/terraform/secrets.tf, valores
+      # gravados fora do repositório); nada disso passa por GitHub Secrets nem pela
+      # configuração da Lambda (RN-062-4).
+      # URL interna do Registry (ADR-025): variável do repositório no GitHub.
+      TF_VAR_registry_api_url: ${{ vars.REGISTRY_API_URL }}
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Validate REGISTRY_API_URL
+        shell: bash
+        run: |
+          if ! [[ "$TF_VAR_registry_api_url" =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?/api/v4/?$ ]]; then
+            echo "::error::Defina a variável REGISTRY_API_URL (http(s)://<host>/api/v4). O CD do Registry mostra o valor no resumo."
+            exit 1
+          fi
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mekano-auth-function
           path: target
 
-      - name: Validate required secrets
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$DB_USERNAME"
-          test -n "$DB_PASSWORD"
-          test -n "$JWT_PRIVATE_KEY"
-
       - name: Configure AWS credentials with OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::563691830014:role/mekano-lambda-auth-github-actions
           aws-region: ${{ env.AWS_REGION }}
@@ -160,30 +190,15 @@ jobs:
 
           VPC_ID="$(aws ec2 describe-vpcs \
             --filters \
-              "Name=tag:Project,Values=mekano" \
-              "Name=tag:Environment,Values=$ENVIRONMENT" \
+              "Name=tag:Name,Values=mekano-vpc" \
               "Name=state,Values=available" \
             --query 'Vpcs[0].VpcId' \
             --output text)"
 
           test -n "$VPC_ID" && test "$VPC_ID" != "None"
-
-          DB_VPC_ID="$(aws rds describe-db-instances \
-            --db-instance-identifier "mekano-$ENVIRONMENT" \
-            --query 'DBInstances[0].DBSubnetGroup.VpcId' \
-            --output text)"
-
-          test -n "$DB_VPC_ID" && test "$DB_VPC_ID" != "None"
-
           echo "Application VPC: $VPC_ID"
-          echo "Database VPC:    $DB_VPC_ID"
 
-          if [ "$VPC_ID" != "$DB_VPC_ID" ]; then
-            echo "ERRO: Lambda/EKS e RDS precisam estar na mesma VPC."
-            exit 1
-          fi
-
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.16.2"
           terraform_wrapper: false
@@ -216,52 +231,16 @@ jobs:
         working-directory: infra/terraform
         run: terraform apply -input=false -auto-approve tfplan
 
-      - name: Configure Lambda runtime secrets
+      # A configuração da Lambda agora vem do Terraform (só valores não sensíveis);
+      # os segredos são lidos do Secrets Manager em runtime.
+      - name: Wait for Lambda update
         working-directory: infra/terraform
         shell: bash
         run: |
           set -euo pipefail
 
-          FUNCTION_NAME="$(terraform output -raw auth_lambda_name)"
-          DB_HOST="$(terraform output -raw mekano_rds_address)"
-
-          # Converte o PEM para Base64 sem imprimir o conteúdo.
-          JWT_PRIVATE_KEY_B64="$(printf '%s' "$JWT_PRIVATE_KEY" | base64 -w 0)"
-
-          ENVIRONMENT_JSON="$(jq -cn \
-            --arg dbHost "$DB_HOST" \
-            --arg dbPort "5432" \
-            --arg dbName "$DB_NAME" \
-            --arg dbUsername "$DB_USERNAME" \
-            --arg dbPassword "$DB_PASSWORD" \
-            --arg jwtPrivateKeyB64 "$JWT_PRIVATE_KEY_B64" \
-            --arg jwtIssuer "$JWT_ISSUER" \
-            --arg jwtAudience "$JWT_AUDIENCE" \
-            '{
-              Variables: {
-                DB_HOST: $dbHost,
-                DB_PORT: $dbPort,
-                DB_NAME: $dbName,
-                DB_USERNAME: $dbUsername,
-                DB_PASSWORD: $dbPassword,
-                JWT_PRIVATE_KEY_B64: $jwtPrivateKeyB64,
-                JWT_ISSUER: $jwtIssuer,
-                JWT_AUDIENCE: $jwtAudience,
-                JWT_TTL_SECONDS: "900",
-                JWT_KEY_ID: "mekano-ed25519-01",
-                ACTIVE_STATUSES: "ATIVO,ACTIVE"
-              }
-            }')"
-
-          # O output é filtrado para não expor Environment.Variables.
-          aws lambda update-function-configuration \
-            --function-name "$FUNCTION_NAME" \
-            --environment "$ENVIRONMENT_JSON" \
-            --query 'FunctionName' \
-            --output text >/dev/null
-
           aws lambda wait function-updated \
-            --function-name "$FUNCTION_NAME"
+            --function-name "$(terraform output -raw auth_lambda_name)"
 
       - name: Smoke test Lambda directly
         working-directory: infra/terraform
@@ -271,19 +250,28 @@ jobs:
 
           FUNCTION_NAME="$(terraform output -raw auth_lambda_name)"
 
-          aws lambda invoke \
-            --function-name "$FUNCTION_NAME" \
-            --cli-binary-format raw-in-base64-out \
-            --payload fileb://../../events/auth-token-invalid.json \
-            /tmp/lambda-response.json \
-            --query 'StatusCode' \
-            --output text >/dev/null
+          # Cliente, equipe e serviço: payload incompleto deve voltar 400
+          # (a validação ocorre antes do limite de tentativas e dos acessos externos).
+          for EVENT in auth-token-invalid auth-token-equipe-invalid auth-token-servico-invalid; do
+            echo "Smoke test: $EVENT"
 
-          cat /tmp/lambda-response.json
+            aws lambda invoke \
+              --function-name "$FUNCTION_NAME" \
+              --cli-binary-format raw-in-base64-out \
+              --payload "fileb://../../events/$EVENT.json" \
+              /tmp/lambda-response.json \
+              --query 'StatusCode' \
+              --output text >/dev/null
 
-          jq -e '.statusCode == 400' /tmp/lambda-response.json >/dev/null
+            cat /tmp/lambda-response.json
+
+            jq -e '.statusCode == 400' /tmp/lambda-response.json >/dev/null
+          done
 
   destroy:
+    permissions:
+      contents: read
+      id-token: write
     name: Destroy Lambda
     if: >
       github.event_name == 'workflow_dispatch' &&
@@ -296,17 +284,19 @@ jobs:
     env:
       ENVIRONMENT: dev
       TF_VAR_environment: dev
+      # O destroy não usa a URL; a variável só precisa de um valor válido.
+      TF_VAR_registry_api_url: http://unused.invalid/api/v4
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure AWS credentials with OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::563691830014:role/mekano-lambda-auth-github-actions
           aws-region: ${{ env.AWS_REGION }}
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.16.2"
           terraform_wrapper: false

@@ -3,11 +3,16 @@ package com.fiap.mekano.serverless.auth.entrypoint;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fiap.mekano.serverless.auth.application.AuthenticationService;
+import com.fiap.mekano.serverless.auth.application.ServiceAuthenticationService;
+import com.fiap.mekano.serverless.auth.application.TeamAuthenticationService;
 import com.fiap.mekano.serverless.auth.domain.AuthenticationResult;
 import com.fiap.mekano.serverless.auth.domain.exception.AuthenticationFailedException;
-import com.fiap.mekano.serverless.auth.domain.exception.InvalidCpfException;
+import com.fiap.mekano.serverless.auth.domain.exception.InvalidRequestException;
+import com.fiap.mekano.serverless.auth.domain.exception.RegistryUnavailableException;
+import com.fiap.mekano.serverless.auth.domain.exception.TooManyAttemptsException;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jboss.logging.Logger;
@@ -17,20 +22,34 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/**
+ * Função de login (RN-062, RN-063, RN-064). Rotas (API_CONTRACTS §10):
+ * {@code POST /auth/token} (cliente), {@code POST /auth/token/equipe} e
+ * {@code POST /auth/token/servico} (propostas). Sem caminho no evento, vale o
+ * login do cliente (invocação direta).
+ */
 @Named("auth")
 public class AuthLambda implements RequestHandler<Map<String, Object>, Map<String, Object>> {
 
     private static final Logger LOG = Logger.getLogger(AuthLambda.class);
 
-    private final AuthenticationService authenticationService;
+    private enum Route { CLIENTE, EQUIPE, SERVICO }
+
+    private final AuthenticationService customerService;
+    private final TeamAuthenticationService teamService;
+    private final ServiceAuthenticationService serviceService;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AuthLambda(
-            AuthenticationService authenticationService,
+            AuthenticationService customerService,
+            TeamAuthenticationService teamService,
+            ServiceAuthenticationService serviceService,
             ObjectMapper objectMapper
     ) {
-        this.authenticationService = authenticationService;
+        this.customerService = customerService;
+        this.teamService = teamService;
+        this.serviceService = serviceService;
         this.objectMapper = objectMapper;
     }
 
@@ -43,14 +62,23 @@ public class AuthLambda implements RequestHandler<Map<String, Object>, Map<Strin
                 ? "local"
                 : context.getAwsRequestId();
 
-        try {
-            AuthRequest request = parseRequest(event);
+        Route route = route(event);
 
-            AuthenticationResult result =
-                    authenticationService.authenticate(request.cpf());
+        try {
+            JsonNode body = parseBody(event);
+            String origin = origin(event);
+
+            AuthenticationResult result = switch (route) {
+                case CLIENTE -> customerService.authenticate(text(body, "cpf"), origin);
+                case EQUIPE -> teamService.authenticate(
+                        text(body, "usuario"), text(body, "senha"), origin);
+                case SERVICO -> serviceService.authenticate(
+                        text(body, "identificador"), text(body, "segredo"), origin);
+            };
 
             return response(
                     200,
+                    Map.of(),
                     Map.of(
                             "access_token", result.accessToken(),
                             "token_type", "Bearer",
@@ -58,94 +86,176 @@ public class AuthLambda implements RequestHandler<Map<String, Object>, Map<Strin
                     )
             );
 
-        } catch (InvalidCpfException exception) {
-            return response(
-                    400,
-                    Map.of(
-                            "error", exception.getMessage(),
-                            "request_id", requestId
-                    )
-            );
+        } catch (InvalidRequestException exception) {
+            return error(400, exception.getMessage(), requestId);
 
         } catch (AuthenticationFailedException exception) {
+            return error(401, "AUTHENTICATION_FAILED", requestId);
+
+        } catch (TooManyAttemptsException exception) {
+            // Só rota e segundos: nunca CPF, usuário, origem nem hash.
+            LOG.warnf("LOGIN_BLOCKED route=%s requestId=%s", route, requestId);
+
             return response(
-                    401,
+                    429,
+                    Map.of("retry-after", Long.toString(exception.retryAfterSeconds())),
                     Map.of(
-                            "error", "AUTHENTICATION_FAILED",
+                            "error", "TOO_MANY_ATTEMPTS",
+                            "retry_after_seconds", exception.retryAfterSeconds(),
                             "request_id", requestId
                     )
             );
+
+        } catch (RegistryUnavailableException exception) {
+            // A mensagem é só o status ou o tipo do erro (sem dado pessoal).
+            LOG.errorf("Registry unavailable. route=%s requestId=%s reason=%s",
+                    route, requestId, exception.getMessage());
+            return error(503, "SERVICE_UNAVAILABLE", requestId);
 
         } catch (JsonProcessingException exception) {
-            return response(
-                    400,
-                    Map.of(
-                            "error", "INVALID_JSON",
-                            "request_id", requestId
-                    )
-            );
+            return error(400, "INVALID_JSON", requestId);
 
         } catch (Exception exception) {
-            // Nunca logar CPF, JWT, senha ou chave privada.
+            // Nunca logar CPF, usuário, senha, segredo, JWT ou chave privada, nem
+            // mensagem/stack da exceção (pode trazer dado sensível).
+            // Só a classe e o requestId, para correlação.
             LOG.errorf(
-                    exception,
-                    "Unexpected authentication error. requestId=%s",
-                    requestId
+                    "Unexpected authentication error. route=%s requestId=%s exception=%s",
+                    route,
+                    requestId,
+                    exception.getClass().getName()
             );
 
-            return response(
-                    500,
-                    Map.of(
-                            "error", "INTERNAL_ERROR",
-                            "request_id", requestId
-                    )
-            );
+            return error(500, "INTERNAL_ERROR", requestId);
         }
     }
 
-    private AuthRequest parseRequest(
-            Map<String, Object> event
-    ) throws JsonProcessingException {
+    private Route route(Map<String, Object> event) {
+        String path = path(event);
 
+        if (path.endsWith("/auth/token/equipe")) {
+            return Route.EQUIPE;
+        }
+        if (path.endsWith("/auth/token/servico")) {
+            return Route.SERVICO;
+        }
+        return Route.CLIENTE;
+    }
+
+    private String path(Map<String, Object> event) {
+        if (event == null) {
+            return "";
+        }
+
+        Object rawPath = event.get("rawPath");
+        if (rawPath instanceof String value) {
+            return value;
+        }
+
+        Object path = event.get("path");
+        if (path instanceof String value) {
+            return value;
+        }
+
+        Object http = nested(event, "requestContext", "http");
+        if (http instanceof Map<?, ?> map && map.get("path") instanceof String value) {
+            return value;
+        }
+
+        return "";
+    }
+
+    /** IP de origem informado pelo gateway (HTTP API v2 ou REST API v1). */
+    private String origin(Map<String, Object> event) {
+        if (event == null) {
+            return null;
+        }
+
+        Object http = nested(event, "requestContext", "http");
+        if (http instanceof Map<?, ?> map && map.get("sourceIp") instanceof String value) {
+            return value;
+        }
+
+        Object identity = nested(event, "requestContext", "identity");
+        if (identity instanceof Map<?, ?> map && map.get("sourceIp") instanceof String value) {
+            return value;
+        }
+
+        return null;
+    }
+
+    private Object nested(Map<String, Object> event, String first, String second) {
+        if (event.get(first) instanceof Map<?, ?> map) {
+            return map.get(second);
+        }
+        return null;
+    }
+
+    private JsonNode parseBody(Map<String, Object> event) throws JsonProcessingException {
         Object rawBody = event == null ? null : event.get("body");
 
         if (rawBody == null) {
-            return new AuthRequest(null);
+            return objectMapper.createObjectNode();
         }
 
-        if (rawBody instanceof Map<?, ?> bodyMap) {
-            Object cpf = bodyMap.get("cpf");
-            return new AuthRequest(cpf == null ? null : cpf.toString());
+        if (rawBody instanceof Map<?, ?>) {
+            return objectMapper.valueToTree(rawBody);
         }
 
         String body = rawBody.toString();
 
         if (Boolean.TRUE.equals(event.get("isBase64Encoded"))) {
-            body = new String(
-                    Base64.getDecoder().decode(body),
-                    StandardCharsets.UTF_8
-            );
+            try {
+                body = new String(
+                        Base64.getDecoder().decode(body),
+                        StandardCharsets.UTF_8
+                );
+            } catch (IllegalArgumentException invalidBase64) {
+                throw new InvalidRequestException("INVALID_JSON");
+            }
         }
 
-        return objectMapper.readValue(body, AuthRequest.class);
+        JsonNode node = objectMapper.readTree(body);
+
+        if (node == null || !node.isObject()) {
+            throw new InvalidRequestException("INVALID_JSON");
+        }
+
+        return node;
+    }
+
+    private String text(JsonNode body, String field) {
+        JsonNode value = body.get(field);
+        return value == null || !value.isValueNode() || value.isNull()
+                ? null
+                : value.asText();
+    }
+
+    private Map<String, Object> error(int statusCode, String code, String requestId) {
+        return response(
+                statusCode,
+                Map.of(),
+                Map.of(
+                        "error", code,
+                        "request_id", requestId
+                )
+        );
     }
 
     private Map<String, Object> response(
             int statusCode,
+            Map<String, String> extraHeaders,
             Object payload
     ) {
         try {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("content-type", "application/json; charset=utf-8");
+            headers.put("cache-control", "no-store");
+            headers.putAll(extraHeaders);
+
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("statusCode", statusCode);
-            response.put(
-                    "headers",
-                    Map.of(
-                            "content-type",
-                            "application/json; charset=utf-8",
-                            "cache-control",
-                            "no-store"
-                    )
-            );
+            response.put("headers", headers);
             response.put("body", objectMapper.writeValueAsString(payload));
             return response;
 
