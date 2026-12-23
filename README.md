@@ -1,21 +1,57 @@
-# Mekano-Serverless — Lambda Auth
+# Mekano Serverless: login
 
-Função de login do Mekano. Emite o JWT Ed25519 de **cliente** (CPF), de **equipe** (usuário e senha) e de **serviço** (identificador e segredo), com limite de tentativas.
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless&metric=alert_status)](https://sonarcloud.io/summary/overall?id=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless) [![Cobertura](https://sonarcloud.io/api/project_badges/measure?project=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless&metric=coverage)](https://sonarcloud.io/summary/overall?id=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless)
 
-Features atendidas: RN-062 (login do cliente por CPF), RN-063 (tokens de equipe e de serviço), RN-064 (limite de tentativas de login). Itens marcados *(proposto)* seguem a spec e aguardam confirmação (ver "Interpretações a confirmar").
+Função AWS Lambda que emite o JWT Ed25519 de **cliente** (CPF), **equipe** (usuário e senha) e **serviço** (identificador e segredo), com limite de tentativas (RN-062 a RN-064). Os cinco serviços só validam o token.
 
-## Stack
+**Dados:** não acessa o banco de nenhum serviço; consulta o Registry por API (ADR-025). O único estado próprio é o contador de tentativas em **DynamoDB** (chave-valor, com TTL e chaves em HMAC). Segredos ficam no Secrets Manager.
 
-- Java 17
-- Quarkus 3.40.1.1
-- AWS Lambda (HTTP API gateway, payload 2.0)
-- API interna do Registry por HTTP (`java.net.http`); sem acesso a banco
-- DynamoDB (contador de tentativas) e Secrets Manager (segredos)
-- JWT Ed25519 / EdDSA
-- Maven + JaCoCo
-- Terraform
-- JUnit 5 + Mockito
-- GitHub Actions + OIDC
+Stack: Java 17, Quarkus 3.40, API Gateway HTTP API, Maven, Terraform.
+
+## Arquitetura do produto
+
+```mermaid
+flowchart LR
+    U["Cliente e equipe"] -->|login| SLS["Serverless: login JWT"]
+    SLS -->|REST interno| REG["Registry<br/>PostgreSQL"]
+    U -->|REST com JWT| OS["OS<br/>PostgreSQL"]
+    U -->|REST com JWT| BIL["Billing<br/>PostgreSQL"]
+    U -->|REST com JWT| EXE["Execution<br/>DynamoDB"]
+    U -->|REST com JWT| REG
+    U -->|REST com JWT| SUP["Supplies<br/>PostgreSQL"]
+    OS -->|"SNS os-events.fifo"| BIL
+    OS -->|"SNS os-events.fifo"| EXE
+    OS -->|"SNS os-events.fifo"| SUP
+    BIL -->|"SQS os-inbound.fifo"| OS
+    EXE -->|"SQS os-inbound.fifo"| OS
+    SUP -->|"SQS os-inbound.fifo"| OS
+    OS -->|REST| REG
+    SUP -->|REST| REG
+    BIL -->|REST| REG
+    BIL -->|REST| OS
+    EXE -->|REST| OS
+    BIL <-->|"pagamento e webhook"| MP["Mercado Pago"]
+    BIL -->|avisos| WA["Evolution API (WhatsApp)"]
+    classDef atual fill:#ffd54f,stroke:#e65100,stroke-width:3px,color:#000
+    class SLS atual
+```
+
+## Fluxo do login
+
+```mermaid
+flowchart LR
+    C["Cliente, equipe ou serviço"] --> GW["API Gateway HTTP API"]
+    GW --> L["Lambda Auth"]
+    L -->|"bloqueio e tentativas"| D[("DynamoDB login_tentativas")]
+    L -->|"rotas internas, token service:auth"| R["Registry (NLB interno)"]
+    L -->|"chaves e segredos"| S["Secrets Manager"]
+```
+
+A função não publica nem consome eventos.
+
+## Saga
+
+A Saga do produto é coreografada entre os serviços de negócio (RN-049, ADR-010; justificativa no README de cada um). O login é uma operação síncrona de leitura, **não participa da Saga e não tem compensação**.
 
 ## Rotas
 
@@ -36,27 +72,6 @@ Resposta 200 (as três rotas): `{"access_token": "<jwt>", "token_type": "Bearer"
 | 503 | `{"error": "SERVICE_UNAVAILABLE", "request_id": "..."}` | Registry indisponível, lento ou com resposta inesperada (ADR-025). Login de cliente e de equipe; **não conta como tentativa**. |
 
 Toda resposta traz `cache-control: no-store`. CPF, usuário, senha, segredo, token e chave nunca vão para log.
-
-## Arquitetura
-
-```text
-Cliente / Equipe / Serviço
-   |
-   | POST /auth/token | /auth/token/equipe | /auth/token/servico
-   v
-API Gateway HTTP API (infra/terraform/gateway.tf)
-   |
-   v
-Lambda Auth (AuthLambda)
-   |
-   +--> LoginAttemptLimiter ----> DynamoDB  login_tentativas (HMAC das chaves)
-   |         (consulta o bloqueio ANTES de chamar o Registry ou ler segredos)
-   +--> Registry, rotas internas (token service:auth), via NLB interno da VPC
-   +--> Secrets Manager: chave JWT, HMAC, segredos de serviço
-   +--> JWT Ed25519
-```
-
-Camadas: `domain` (portas e registros), `application` (serviços de login e limitador), `infrastructure` (cliente HTTP do Registry, DynamoDB, Secrets Manager, JWT), `entrypoint` (handler da Lambda).
 
 ## JWT (SECURITY §1.1 e §1.2)
 
@@ -133,30 +148,53 @@ A chamada é HTTP dentro da VPC (sem TLS): o NLB é interno e o token é obrigat
 
 A Lambda usa a VPC (tag `Name=mekano-vpc`, ADR-021/CR-009) e as subnets privadas (`kubernetes.io/role/internal-elb=1`). Em `network.tf` o Terraform cria os VPC endpoints que dão acesso privado, sem NAT e sem SSM: gateway do DynamoDB (nas route tables das subnets privadas) e interface do Secrets Manager (nas subnets privadas, com DNS privado e um security group que aceita 443 só da Lambda). Se a VPC já tiver um endpoint de Secrets Manager com DNS privado, o apply falha por conflito: reutilize o existente e remova o recurso.
 
-## Build e testes
+## API e Postman
+
+Não há Swagger: é uma Lambda, com as três rotas acima. Coleção Postman: [Mekano-Serverless](docs/postman/Mekano-Serverless.postman_collection.json) (preencha `authUrl` e as credenciais nas variáveis). Eventos de exemplo para invocar a função estão em [events](events).
+
+## Executar localmente
+
+Não há servidor local: a função roda na AWS Lambda. Localmente, o comportamento é verificado pelos testes (`mvn clean verify`), que simulam Registry, DynamoDB e Secrets Manager.
+
+## Testes e cobertura
 
 ```bash
 mvn clean verify
 ```
 
-`verify` roda os testes unitários e o gate do JaCoCo (**mínimo de 80% de linhas**, `coverage.minimum` no `pom.xml`; o build falha abaixo disso). Relatório em `target/site/jacoco/index.html`. O artefato da Lambda é `target/function.zip`.
+O build falha abaixo de **80%** de linhas. Relatório em `target/site/jacoco/index.html`; o artefato da Lambda é `target/function.zip`.
 
-Cobertura medida em 22/12/2026: **98,6% das linhas** (545 de 553); 97 testes.
+**Evidência medida com JaCoCo em 22/12/2026** (`verify` local com sucesso: 97 testes, 0 falhas, 0 erros, 0 ignorados):
 
-## Terraform
+| Escopo | Linhas | Instruções | Ramos |
+|---|---|---|---|
+| Função | **98,6%** (549/557) | 99,0% | 92,9% |
 
-O Serverless cria: Lambda, IAM runtime role e política mínima, Security Group, CloudWatch Log Group e filtro de métrica, tabela DynamoDB `login_tentativas`, contêineres do Secrets Manager e o HTTP API do login (rotas, integração, stage e permissão).
+SonarCloud: [FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless](https://sonarcloud.io/summary/overall?id=FIAP-SOFTWARE-ARCHITECTURE-TEAM_Mekano-Serverless). O plano Free só analisa a branch principal e os PRs voltados para ela, então os badges refletem essa branch e podem não incluir o que ainda está em PR.
 
-Não cria: VPC, RDS, VPC Peering. Os VPC endpoints do DynamoDB e do Secrets Manager são criados aqui (`network.tf`).
+## CI/CD e deploy
 
-## CI/CD
+- **CI** ([deploy.yml](.github/workflows/deploy.yml)): PR e push em `develop` e `main` rodam build, testes e gate; PR roda `terraform fmt/validate`; SonarCloud analisa a `main` e os PRs para ela.
+- **Deploy e destroy** são manuais (`workflow_dispatch`), no ambiente `dev`. O merge não implanta.
+- Terraform em `infra/terraform`: Lambda, IAM, security group, logs e filtro de métrica, tabela DynamoDB, contêineres de segredo, API Gateway e os VPC endpoints do DynamoDB e do Secrets Manager. Não cria VPC nem banco relacional.
+- Variáveis do GitHub Actions: `AWS_REGION` e `REGISTRY_API_URL` (`http://<hostname>/api/v4`). Ordem do primeiro ciclo: (1) deploy com URL provisória; (2) gravar os segredos (`scripts/generate-keys.ps1`); (3) CD do Registry; (4) atualizar `REGISTRY_API_URL` e repetir o deploy.
 
-PR e push executam `Build + Tests` (inclui o gate de cobertura) e `Terraform fmt/validate`. Deploy e destroy são manuais (`workflow_dispatch`) e restritos a `dev`. SonarCloud é a feature RN-053 (task RN-053-6) e não está neste CI.
+> **Estado do deploy:** os workflows, o Terraform e os manifestos existem no repositório, mas o deploy da fase 4 **ainda não foi executado nem validado na AWS** (22/12/2026). Em especial, falta confirmar na AWS que a Lambda alcança o NLB interno do Registry.
 
-## Smoke test
+## Observabilidade
 
-O workflow invoca a Lambda com CPF inválido e espera HTTP 400 (não depende de banco nem de segredos). Eventos de exemplo em `events/`.
+Logs no CloudWatch (sem CPF, usuário, senha, segredo ou token) e métrica `Mekano/Auth LoginBloqueado` a partir do log `LOGIN_BLOCK_STARTED`. A pilha do cluster ([Mekano-infrastructure-Observability](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-infrastructure-Observability)) cobre os cinco serviços, não a Lambda.
 
 ## Interpretações a confirmar
 
 Cabeçalho `X-Mekano-Auth-Result` e corpo `SERVICE_UNAVAILABLE` no 503; rotas `/auth/token/equipe` e `/auth/token/servico`; campos `usuario`, `senha`, `identificador`, `segredo`; claims de equipe e serviço; `429` com `Retry-After` (alternativa: manter `401`); DynamoDB `login_tentativas` com HMAC; login de serviço limitado só por origem; `sub` do serviço = `service:<nome>`; nomes dos segredos.
+
+## Repositórios do produto
+
+- [OS (ordem de serviço, rede e cluster)](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-OS-Service-API)
+- [Billing (orçamento e pagamento)](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-Billing-Service-API)
+- [Registry (cadastros)](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-Registry-Service-API)
+- [Supplies (estoque e compras)](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-Supplies-Purchase-Request-Service-API)
+- [Execution (fila e produção)](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-Execution-Service-API)
+- [Observabilidade](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-infrastructure-Observability)
+- [Documentação do produto](https://github.com/FIAP-SOFTWARE-ARCHITECTURE-TEAM/Mekano-DOCS)
